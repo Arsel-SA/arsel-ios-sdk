@@ -28,9 +28,10 @@ public struct ArselConfig: Sendable {
     /// targets must carry the matching Keychain Sharing entitlement.
     public let keychainAccessGroup: String?
 
-    /// Report taps (`opened`/`clicked`/`dismissed`) and foreground pushes (`displayed`) without
-    /// delegate code. The SDK patches whichever object becomes the `UNUserNotificationCenter`
-    /// delegate at runtime and still runs that object's own methods.
+    /// On by default. Reports taps (`opened`/`clicked`/`dismissed`) and foreground pushes
+    /// (`displayed`) without delegate code: the SDK patches whichever object becomes the
+    /// `UNUserNotificationCenter` delegate at runtime and still runs that object's own methods.
+    /// Pass false to leave the delegate untouched and call the handlers yourself.
     public let automaticPushTracking: Bool
 
     public init(
@@ -40,7 +41,7 @@ public struct ArselConfig: Sendable {
         networkTimeout: TimeInterval = 15,
         appGroupId: String? = nil,
         keychainAccessGroup: String? = nil,
-        automaticPushTracking: Bool = false
+        automaticPushTracking: Bool = true
     ) {
         self.clientKey = clientKey
         var trimmed = baseUrl

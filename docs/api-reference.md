@@ -30,7 +30,7 @@ exemption, for a local backend.
 | `networkTimeout` | `15` | Seconds, per request |
 | `appGroupId` | nil | Shared container for the NSE's `delivered` engagements |
 | `keychainAccessGroup` | nil | Shared Keychain group so the NSE can read the device secret |
-| `automaticPushTracking` | `false` | Report taps and foreground pushes without delegate code (patches the notification delegate at runtime) |
+| `automaticPushTracking` | `true` | Report taps and foreground pushes without delegate code (patches the notification delegate at runtime). `false` leaves the delegate untouched |
 
 ---
 
@@ -166,6 +166,7 @@ follows each platform's idiom).
 | Durable push opt-out | `optOut()` | `optOut()` | `optOut()` |
 | Push opt-in | `requestNotificationPermission(launcher)` | `promptForPush()` | `requestNotificationPermission()` |
 | Push token in | (SDK obtains via FCM) | (browser subscription) | `setPushToken(apns:)` |
+| Push opens / clicks | automatic (the SDK owns the tap) | automatic (service worker) | automatic (`automaticPushTracking`, on by default) |
 | Force delivery | `flushNow()` | `flushNow()` | `flushNow()` |
 | Person-shaped id | `getAnonymousId()` | `getAnonymousId()` | `anonymousId` |
 | Support snapshot | `diagnostics()` | `diagnostics()` | `diagnostics()` |

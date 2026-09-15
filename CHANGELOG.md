@@ -9,11 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Added
 
-- **Automatic push tracking.** `ArselConfig(automaticPushTracking: true)` reports taps (`opened`,
-  `clicked`, `dismissed`) and foreground pushes (`displayed`) with no delegate code. The SDK patches
-  whichever object becomes the `UNUserNotificationCenter` delegate, before or after `initialize`, and
-  still runs that object's own methods; with no delegate at all it installs one that handles taps.
-  Off by default, so upgrading changes nothing until you opt in.
+- **Automatic push tracking, on by default.** Taps (`opened`, `clicked`, `dismissed`) and foreground
+  pushes (`displayed`) are reported with no delegate code, as Android and web already do. The SDK
+  patches whichever object becomes the `UNUserNotificationCenter` delegate, before or after
+  `initialize`, and still runs that object's own methods; with no delegate at all it installs one
+  that handles taps. Apps that never called the handlers reported no opens or clicks before this.
+  Apps that already call `handleNotificationResponse` / `handleForegroundNotification` need no change
+  and still count each engagement once. `ArselConfig(automaticPushTracking: false)` turns it off.
 
 ### Changed
 

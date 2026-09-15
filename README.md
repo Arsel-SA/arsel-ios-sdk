@@ -72,8 +72,7 @@ Two products:
 // AppDelegate / App init — early, once.
 Arsel.initialize(config: ArselConfig(
     clientKey: "pub_…",                    // the org's PUBLISHABLE key. Safe in an app binary.
-    baseUrl: "https://api.arsel.sa",
-    automaticPushTracking: true))          // reports push opens and clicks with no delegate code
+    baseUrl: "https://api.arsel.sa"))
 
 Arsel.track("product.viewed", properties: ["sku": "A-1023"])
 
