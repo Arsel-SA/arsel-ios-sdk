@@ -7,6 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
+### Added
+
+- **Automatic push tracking.** `ArselConfig(automaticPushTracking: true)` reports taps (`opened`,
+  `clicked`, `dismissed`) and foreground pushes (`displayed`) with no delegate code. The SDK patches
+  whichever object becomes the `UNUserNotificationCenter` delegate, before or after `initialize`, and
+  still runs that object's own methods; with no delegate at all it installs one that handles taps.
+  Off by default, so upgrading changes nothing until you opt in.
+
+### Changed
+
+- **A repeated engagement is dropped on the device.** The API already kept one per message and type;
+  the SDK now skips the request too. Push wrappers such as React Native Firebase, FlutterFire and
+  Expo forward each tap to the delegate they replaced, so with automatic tracking a tap would
+  otherwise be sent twice.
+
 ## [1.3.0] — 2026-09-08
 
 ### Added

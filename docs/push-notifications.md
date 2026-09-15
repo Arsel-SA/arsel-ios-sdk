@@ -64,7 +64,8 @@ receive quietly and count separately.
 ## Engagement engagements
 
 Wire the two `UNUserNotificationCenterDelegate` methods (see the
-[quickstart](quickstart.md#6-wire-the-notification-delegate)):
+[quickstart](quickstart.md#6-wire-the-notification-delegate)), or set `automaticPushTracking: true`
+and the SDK calls these helpers for you:
 
 | User did | Helper | Engagement |
 | --- | --- | --- |

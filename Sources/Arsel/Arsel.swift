@@ -38,6 +38,8 @@ public enum Arsel {
         instance.reportInstall()
         attachInAppPresenter(instance)
         attachLifecycleObservers()
+        // Synchronously, so the delegate is patched before launch finishes and cold-start taps count.
+        if config.automaticPushTracking { enableAutomaticPushTracking() }
         refreshPermissionState()
         // Anything stranded by a previous run's death goes out now.
         instance.scheduleDrain()

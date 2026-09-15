@@ -30,6 +30,7 @@ exemption, for a local backend.
 | `networkTimeout` | `15` | Seconds, per request |
 | `appGroupId` | nil | Shared container for the NSE's `delivered` engagements |
 | `keychainAccessGroup` | nil | Shared Keychain group so the NSE can read the device secret |
+| `automaticPushTracking` | `false` | Report taps and foreground pushes without delegate code (patches the notification delegate at runtime) |
 
 ---
 
@@ -112,7 +113,8 @@ Reports the resulting five-state `enablementStatus`; on grant also calls
 
 Call from the two `UNUserNotificationCenterDelegate` methods. Engagement `opened`/`clicked`/`dismissed`
 (one per tap) and `displayed` respectively; return the parsed message, or nil when the push is not
-Arsel's. Routing `message.deepLink` is the host's job.
+Arsel's. Routing `message.deepLink` is the host's job. With `automaticPushTracking` on, the SDK calls
+both itself; calling them as well is harmless.
 
 ## `isArselNotification(userInfo:)`
 

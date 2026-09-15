@@ -168,6 +168,26 @@ final class PushControllerTests: XCTestCase {
         XCTAssertEqual(json["deepLink"] as? String, "app://product/1")
         XCTAssertNotNil(json["timestamp"])
     }
+
+    /// A delegate wrapper forwarding a tap to the delegate it replaced reports it a second time.
+    func testRepeatedEngagementForTheSameMessageAndTypeIsDropped() {
+        let controller = makeController()
+        let opened = EngagementRecord(messageId: "m-1", eventType: .opened, timestampMs: now)
+        controller.engagement(opened)
+        controller.engagement(opened)
+
+        XCTAssertEqual(captured.count, 1)
+    }
+
+    func testDifferentTypeOrMessageStillReports() {
+        let controller = makeController()
+        controller.engagement(EngagementRecord(messageId: "m-1", eventType: .displayed, timestampMs: now))
+        controller.engagement(EngagementRecord(messageId: "m-1", eventType: .opened, timestampMs: now))
+        controller.engagement(EngagementRecord(messageId: "m-2", eventType: .opened, timestampMs: now))
+
+        XCTAssertEqual(captured.indices.map { body(at: $0)["eventType"] as? String },
+                       ["displayed", "opened", "opened"])
+    }
 }
 
 final class ArselPushMessageTests: XCTestCase {

@@ -20,7 +20,8 @@ func application(_ application: UIApplication,
                  didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
     Arsel.initialize(config: ArselConfig(
         clientKey: "pub_…",
-        baseUrl: "https://api.arsel.sa"))
+        baseUrl: "https://api.arsel.sa",
+        automaticPushTracking: true))
     return true
 }
 
@@ -28,7 +29,10 @@ func application(_ application: UIApplication,
 @main
 struct MyApp: App {
     init() {
-        Arsel.initialize(config: ArselConfig(clientKey: "pub_…", baseUrl: "https://api.arsel.sa"))
+        Arsel.initialize(config: ArselConfig(
+            clientKey: "pub_…",
+            baseUrl: "https://api.arsel.sa",
+            automaticPushTracking: true))
     }
     var body: some Scene { WindowGroup { ContentView() } }
 }
@@ -36,6 +40,9 @@ struct MyApp: App {
 
 `clientKey` is the org's **publishable** key (Arsel dashboard → push setup). It is safe in an app
 binary; your secret API key is not.
+
+`automaticPushTracking` is what makes push open and click rates count — see
+[step 6](#6-wire-the-notification-delegate).
 
 ## 3. Track and identify
 
@@ -88,6 +95,15 @@ without a trip to the Settings app. On grant the SDK registers with APNs for you
 permission state either way.
 
 ## 6. Wire the notification delegate
+
+**With `automaticPushTracking: true` from step 2, there is nothing to do here** — taps and
+foreground pushes are already reported. The SDK patches whichever object becomes the notification
+delegate (set before or after `initialize`, or none at all) and still runs that object's own methods.
+A delegate without `willPresent` reports no `displayed`, because iOS shows no foreground banner
+without one. You can still call the helpers below, for example to route `message.deepLink`: the SDK
+keeps one engagement per message and type, so nothing is counted twice.
+
+Without the flag, wire the delegate by hand — or opens and clicks are never reported:
 
 ```swift
 extension AppDelegate: UNUserNotificationCenterDelegate {

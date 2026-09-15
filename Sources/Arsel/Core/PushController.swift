@@ -8,6 +8,10 @@ final class PushController {
     private let log: ArselLog
     private let clock: () -> Int64
     private let deviceSnapshot: () -> DeviceSnapshot
+    /// The API keeps one engagement per message and type, so a repeat is dropped before it costs a
+    /// request. Delegate wrappers forward every tap to the delegate they replaced, which reports it too.
+    private var reportedEngagements: [String] = []
+    private static let reportedEngagementsCap = 64
 
     init(
         store: StateStore,
@@ -129,7 +133,13 @@ final class PushController {
     /// body, `clicked` for an action button — never both, or the two counters
     /// become identical by construction.
     func engagement(_ record: EngagementRecord) {
+        let key = "\(record.messageId):\(record.eventType.rawValue)"
+        guard !reportedEngagements.contains(key) else { return }
         guard let json = serialize(record.toJSON()) else { return }
+        reportedEngagements.append(key)
+        if reportedEngagements.count > Self.reportedEngagementsCap {
+            reportedEngagements.removeFirst()
+        }
         enqueue(QueuedRequest(
             id: UUID().uuidString.lowercased(),
             kind: .engagement,
