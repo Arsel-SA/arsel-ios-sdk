@@ -15,7 +15,10 @@ SAMPLE_SCHEME = ArselSample-Staging
 # 26 image and "iPhone 17" is absent on an Xcode 15 one. Resolve one at runtime
 # instead. (Borrowed from klaviyo-swift-sdk, which needs one command to work
 # across three Xcodes.)
-SIM_ID = $(call udid_for,iOS,iPhone)
+# A runner image carries runtimes for several Xcodes, and an older Xcode cannot
+# use the newest one, so prefer the runtime that matches the selected SDK.
+SIM_SDK = $(shell xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)
+SIM_ID = $(or $(call udid_on_runtime,iOS $(SIM_SDK),iPhone),$(call udid_for,iOS,iPhone))
 
 default: test
 
@@ -84,6 +87,11 @@ require-simulator:
 # UDID in field NF-3.
 define udid_for
 $(shell xcrun simctl list devices available '$(1)' | grep -E '$(2)' | tail -1 | awk -F '[()]' '{ print $$(NF-3) }')
+endef
+
+# The last $(2) device under the `-- $(1) --` runtime header, or nothing.
+define udid_on_runtime
+$(shell xcrun simctl list devices available | awk -v rt='-- $(1) --' '$$0 == rt { f = 1; next } /^--/ { f = 0 } f && /$(2)/ { l = $$0 } END { if (l) print l }' | awk -F '[()]' '{ print $$(NF-3) }')
 endef
 
 .PHONY: default test build sample push-smoke push-smoke-install require-simulator
