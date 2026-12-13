@@ -3,7 +3,14 @@ import Foundation
 /// Everything the SDK persists apart from the request queue and the device secret.
 /// One JSON file, rewritten atomically on every mutation — small, and the write
 /// pattern that survives a process kill mid-write.
+///
+/// Every SDK version must read the files every earlier one wrote: a new field gets a default in
+/// `init(from:)`, and a release that changes this struct adds its file to `StateStoreUpgradeTests`.
 struct PersistedState: Codable {
+    /// Files from 1.0.0–1.4.0 have no version and read as 1.
+    static let currentSchemaVersion = 2
+
+    var schemaVersion: Int = PersistedState.currentSchemaVersion
     var anonymousId: String?
     var externalId: String?
     var email: String?
@@ -18,7 +25,6 @@ struct PersistedState: Codable {
     /// device is never re-reported.
     var lastRegisteredFingerprint: String?
     var enablementStatus: String?
-    /// Absent in state files written by older SDKs, which decode to `false`.
     var installReported: Bool = false
     var sessionStartedAtMs: Int64 = 0
     var backgroundedAtMs: Int64 = 0
@@ -26,6 +32,37 @@ struct PersistedState: Codable {
     var lastResponseCode: Int?
     var lastResponsePath: String?
     var lastResponseAtMs: Int64?
+}
+
+extension PersistedState {
+    /// Field by field, so a missing key or a wrong type costs that field its default rather than
+    /// the whole file. The synthesized decoder ignores property defaults and throws `keyNotFound`:
+    /// 1.2.0–1.4.0 read a 1.1.0 file that way, failed, and minted a new installation and identity
+    /// for every upgrading device.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read<T: Decodable>(_ key: CodingKeys) -> T? {
+            (try? container.decodeIfPresent(T.self, forKey: key)) ?? nil
+        }
+        self.init()
+        schemaVersion = read(.schemaVersion) ?? 1
+        anonymousId = read(.anonymousId)
+        externalId = read(.externalId)
+        email = read(.email)
+        phoneNumber = read(.phoneNumber)
+        installationId = read(.installationId)
+        pushToken = read(.pushToken)
+        pushVendor = read(.pushVendor)
+        optedOut = read(.optedOut) ?? false
+        lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
+        enablementStatus = read(.enablementStatus)
+        installReported = read(.installReported) ?? false
+        sessionStartedAtMs = read(.sessionStartedAtMs) ?? 0
+        backgroundedAtMs = read(.backgroundedAtMs) ?? 0
+        lastResponseCode = read(.lastResponseCode)
+        lastResponsePath = read(.lastResponsePath)
+        lastResponseAtMs = read(.lastResponseAtMs)
+    }
 }
 
 final class StateStore {
@@ -37,7 +74,10 @@ final class StateStore {
         self.fileURL = directory.appendingPathComponent("state.json")
         self.log = log
         if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
+           var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
+            // A migration keyed on the file's version belongs here, before the stamp: the next
+            // save writes the current format.
+            decoded.schemaVersion = PersistedState.currentSchemaVersion
             self.state = decoded
         } else {
             self.state = PersistedState()

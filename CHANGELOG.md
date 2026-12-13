@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
+### Fixed
+
+- **Upgrading from 1.0.0 or 1.1.0 no longer resets the device.** 1.2.0 through 1.4.0 could not read
+  the state file those versions wrote, so the first launch after the upgrade started from empty
+  state: a new installation and anonymous ID, the stored identity and in-app push opt-out forgotten,
+  and `arsel.app_installed` sent again. The SDK now reads every earlier release's file, and a field
+  it cannot read costs only that field. Devices that already upgraded to 1.2.0–1.4.0 keep the
+  identity they have now; theirs was replaced on that upgrade.
+
 ## [1.4.0] — 2026-09-15
 
 ### Added
