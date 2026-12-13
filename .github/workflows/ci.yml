@@ -22,8 +22,9 @@ jobs:
         run: swift test
 
   # The real iOS signal: `xcodebuild test` on a simulator, so Platform/ is both
-  # compiled and executed. Two toolchains — the floor implied by swift-tools 5.10
-  # / iOS 15, and whatever is current.
+  # compiled and executed. Two toolchains: the oldest Xcode GitHub still hosts
+  # (macos-14 and Xcode 15.4 are retired; the App Store requires 16+ anyway),
+  # and whatever is current.
   ios:
     name: iOS tests (Xcode ${{ matrix.label }})
     runs-on: ${{ matrix.runner }}
@@ -31,9 +32,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
-            xcode: '15.4'
-            label: '15.4'
+          - runner: macos-15
+            xcode: '16.0'
+            label: '16.0'
           # Empty `xcode` takes the image default rather than naming a version
           # that may not exist on it yet.
           - runner: macos-latest
