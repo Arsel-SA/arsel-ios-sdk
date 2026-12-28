@@ -88,4 +88,5 @@ The list belongs to this phone and its [anonymous ID](identity.md).
 - `reset()`, or `identify()` with another `externalId`, removes it from memory and disk at once. The next
   person starts with their own list once the server has confirmed the change.
 - Somebody who logs out and in again starts over: cards are unread again, and deleted ones are back.
-- What the user did right before a logout is sent if the phone is online. If not, it is lost.
+- What the user did right before a logout is tried once. It is lost when the phone is offline or the app is
+  closed before it has gone out.
