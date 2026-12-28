@@ -115,9 +115,10 @@ final class ArselCore {
         trigger.fire = { [weak self] in self?.scheduleDrain() }
         drainer.onNeedsRegistration = { [weak self] in
             // Called from inside a drain, already on the serial queue.
-            self?.push.registerIfNeeded(force: true)
+            self?.push.registerIfNeeded(force: true, repairing: true)
         }
         drainer.onRebound = { [weak self] in self?.inApp.scheduleRefresh?() }
+        drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
         mirrorExtensionContext()
     }
 
@@ -250,8 +251,12 @@ final class ArselCore {
             // covers a foreground that did NOT open a new session — inside the 30-minute gap the
             // catalogue can still have gone stale.
             self.sessions.onForeground()
-            // A logout the server has not confirmed must not wait for the host to hand over a token.
-            if self.store.current.rebindPending { self.push.registerIfNeeded(force: true) }
+            // A logout the server has not confirmed, or a secret that is gone: neither may wait for
+            // the host to hand over a token again.
+            let state = self.store.current
+            if state.rebindPending || (state.isKnownToServer && self.secrets.read() == nil) {
+                self.push.registerIfNeeded(force: true, repairing: true)
+            }
             self.inApp.refresh()
             self.scheduleDrainLocked()
         }

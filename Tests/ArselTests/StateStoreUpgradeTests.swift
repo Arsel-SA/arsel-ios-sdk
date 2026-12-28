@@ -96,6 +96,8 @@ final class StateStoreUpgradeTests: XCTestCase {
             $0.lastRegisteredFingerprint = "f"
             $0.registeredOnce = true
             $0.rebindPending = true
+            $0.secretRefused = true
+            $0.renewedAtMs = 4
             $0.enablementStatus = "AUTHORIZED"
             $0.installReported = true
             $0.sessionStartedAtMs = 1

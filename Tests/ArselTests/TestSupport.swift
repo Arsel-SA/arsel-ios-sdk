@@ -101,9 +101,12 @@ final class FakeBackend: Transport {
 
 final class InMemorySecretStore: SecretStore {
     var secret: String?
+    /// As a Keychain with a wrong access group: every write is lost.
+    var losesWrites = false
     func read() -> String? { secret }
-    func write(_ value: String) { secret = value }
+    func write(_ value: String) { if !losesWrites { secret = value } }
     func removeSecret() { secret = nil }
+    func canStore() -> Bool { !losesWrites }
 }
 
 func tempDirectory() -> URL {

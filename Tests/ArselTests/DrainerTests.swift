@@ -195,11 +195,13 @@ final class DrainerTests: XCTestCase {
         XCTAssertEqual(queue.count, 0)
     }
 
-    func testReauthClearsSecretAndFingerprintAndKeepsRequestQueued() {
+    func testRefusedDeviceRegistersAgainAndKeepsItsSecretUntilThen() {
         secrets.secret = "dead-secret"
         store.mutate { $0.lastRegisteredFingerprint = "fp-old" }
         queue.enqueue(makeQueuedEngagement(id: "b1"))
-        transport.responses = [MockTransport.status(401, authenticated: true)]
+        transport.responses = [
+            TransportResponse(result: .reauth, code: 404, body: Data(#"{"message":"Not Found"}"#.utf8), retryAfterMs: nil),
+        ]
         var registrationRequested = false
         let drainer = makeDrainer()
         drainer.onNeedsRegistration = { registrationRequested = true }
@@ -207,7 +209,7 @@ final class DrainerTests: XCTestCase {
         guard case .retryLater = drainer.drain(context: .testContext()) else {
             return XCTFail("expected retryLater")
         }
-        XCTAssertNil(secrets.secret)
+        XCTAssertEqual(secrets.secret, "dead-secret", "the server never repeats a secret")
         XCTAssertNil(store.current.lastRegisteredFingerprint)
         XCTAssertTrue(registrationRequested)
         XCTAssertEqual(queue.count, 1, "the engagement retries after re-registration")

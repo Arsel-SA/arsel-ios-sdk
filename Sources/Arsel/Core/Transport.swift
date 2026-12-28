@@ -6,8 +6,8 @@ import FoundationNetworking
 enum TransportResult {
     case success
     case retryable
-    /// On an authed route, the device secret is no longer accepted. Re-registering
-    /// mints a new one; retrying with the old one never succeeds.
+    /// On an authed route: refused as this device, or the route does not exist.
+    /// `isUnknownDevice` tells the two apart.
     case reauth
     case permanent
 }
@@ -45,14 +45,20 @@ func classify(code: Int, authenticated: Bool) -> TransportResult {
     // revalidation — the opposite of what the request asked for.
     if code == HTTP_NOT_MODIFIED { return .success }
     if code == 408 || code == 429 || (500...599).contains(code) { return .retryable }
-    // Behind the backend's deliberately opaque 404, an authed 401/403/404 all mean
-    // one thing: this secret is dead.
     if authenticated && (code == 401 || code == 403 || code == 404) { return .reauth }
     // An unknown push key and an org whose push channel is not switched on yet both answer a
     // bare 404. The second is ordinary onboarding — giving up permanently here would
     // strand a device that would have worked tomorrow.
     if code == 404 { return .retryable }
     return .permanent
+}
+
+/// Whether a refusal is about this device and not about the route. The backend answers a bare
+/// "Not Found" for the first and names the path ("Cannot POST …") for the second.
+func isUnknownDevice(_ response: TransportResponse) -> Bool {
+    guard response.code == 404, let body = response.body,
+          let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+    return json["message"] as? String == "Not Found"
 }
 
 /// RFC 7231 allows delta-seconds or an HTTP-date; servers in the wild send both.

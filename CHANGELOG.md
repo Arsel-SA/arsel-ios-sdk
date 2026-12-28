@@ -24,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
   and the opt-out stays in force.
 - **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
   answers at once, and still returns the new ID right after `reset()`.
+- **A device that lost its device secret could never report again until a reinstall.** It now comes
+  back under a new installation ID with its push token, and an opt-out made meanwhile reaches the
+  server. A route the server does not have no longer costs the device its secret either. If the Keychain cannot
+  store a secret, for example because of a wrong `keychainAccessGroup`, the device keeps its
+  installation ID and the SDK logs an error.
 
 ## [1.4.1] — 2026-12-13
 

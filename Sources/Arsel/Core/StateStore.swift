@@ -28,6 +28,12 @@ struct PersistedState: Codable {
     var registeredOnce: Bool = false
     /// True from logout until the server confirms this device moved to the new anonymous contact.
     var rebindPending: Bool = false
+    /// The server refused the secret we hold. The secret stays until a new one is in hand: it is
+    /// never given twice.
+    var secretRefused: Bool = false
+    /// When the device last came back as a new installation, so a server that refuses everything
+    /// cannot cause installations without end.
+    var renewedAtMs: Int64 = 0
     var enablementStatus: String?
     var installReported: Bool = false
     var sessionStartedAtMs: Int64 = 0
@@ -63,6 +69,8 @@ extension PersistedState {
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
         registeredOnce = read(.registeredOnce) ?? false
         rebindPending = read(.rebindPending) ?? false
+        secretRefused = read(.secretRefused) ?? false
+        renewedAtMs = read(.renewedAtMs) ?? 0
         enablementStatus = read(.enablementStatus)
         installReported = read(.installReported) ?? false
         sessionStartedAtMs = read(.sessionStartedAtMs) ?? 0
@@ -141,6 +149,8 @@ protocol SecretStore {
     func read() -> String?
     func write(_ secret: String)
     func removeSecret()
+    /// Whether a write would last, found out without touching the secret.
+    func canStore() -> Bool
 }
 
 #if canImport(Security)
@@ -151,7 +161,6 @@ import Security
 /// the backend binds the secret to this installation.
 final class KeychainSecretStore: SecretStore {
     private let service = "sa.arsel.push"
-    private let account = "deviceSecret"
     private let accessGroup: String?
 
     /// - Parameter accessGroup: a shared keychain access group so a Notification
@@ -161,7 +170,7 @@ final class KeychainSecretStore: SecretStore {
         self.accessGroup = accessGroup
     }
 
-    private func baseQuery() -> [String: Any] {
+    private func baseQuery(account: String = "deviceSecret") -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -192,6 +201,17 @@ final class KeychainSecretStore: SecretStore {
     func removeSecret() {
         SecItemDelete(baseQuery() as CFDictionary)
     }
+
+    func canStore() -> Bool {
+        let probe = baseQuery(account: "probe")
+        SecItemDelete(probe as CFDictionary)
+        var query = probe
+        query[kSecValueData as String] = Data("probe".utf8)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let stored = SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        SecItemDelete(probe as CFDictionary)
+        return stored
+    }
 }
 #endif
 
@@ -215,5 +235,9 @@ final class FileSecretStore: SecretStore {
 
     func removeSecret() {
         try? FileManager.default.removeItem(at: fileURL)
+    }
+
+    func canStore() -> Bool {
+        FileManager.default.isWritableFile(atPath: fileURL.deletingLastPathComponent().path)
     }
 }
