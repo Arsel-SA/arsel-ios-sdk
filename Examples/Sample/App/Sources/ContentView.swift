@@ -36,6 +36,8 @@ struct ContentView: View {
                 Divider()
                 identitySection
                 Divider()
+                InboxSection()
+                Divider()
                 actionsSection
                 Divider()
                 diagnosticsSection
