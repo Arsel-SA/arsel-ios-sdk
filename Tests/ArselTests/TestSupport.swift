@@ -62,7 +62,8 @@ final class FakeBackend: Transport {
     var onRequest: ((String) -> Void)?
     private(set) var requests: [(path: String, body: [String: Any])] = []
     private(set) var catalogueFetches = 0
-    private var contact = ""
+    fileprivate(set) var contact = ""
+    let inbox = FakeInbox()
 
     var registrations: [[String: Any]] { sent("/push/subscriptions") }
 
@@ -80,7 +81,7 @@ final class FakeBackend: Transport {
         }
         if authenticated, refusesDevices || secrets[id] == nil || secrets[id] != headers["X-Arsel-Device-Auth"] {
             if refusesDevices { secrets[id] = nil }
-            return answer(404, #"{"message":"Not Found"}"#, authenticated)
+            return answer(404, Self.refusal(url), authenticated)
         }
         if url.path.hasSuffix("/push/subscriptions") {
             if refusesRegistration || (hasPushOff && json["deviceToken"] != nil) {
@@ -90,6 +91,7 @@ final class FakeBackend: Transport {
                 return answer(400, #"{"message":"deviceToken is required for android and ios"}"#, authenticated)
             }
         }
+        if url.path.hasSuffix("/app-inbox/actions") { return inbox.act(json, headers: headers) }
         requests.append((url.path, json))
         guard url.path.hasSuffix("/push/subscriptions") else { return answer(202, "{}", authenticated) }
         contact = json["anonymousId"] as? String ?? ""
@@ -101,6 +103,7 @@ final class FakeBackend: Transport {
     func get(url: URL, headers: [String: String], authenticated: Bool) -> TransportResponse {
         onRequest?(url.path)
         if isDown { return answer(CODE_NO_RESPONSE, "", authenticated) }
+        if url.path.contains("/app-inbox/") { return inbox.list(url: url, headers: headers, backend: self) }
         catalogueFetches += 1
         return answer(200, FakeBackend.catalogue("for-\(contact)"), authenticated)
     }
@@ -109,10 +112,110 @@ final class FakeBackend: Transport {
         #"{"bundleVersion":"v","ttlSeconds":900,"messages":[{"campaignId":"c","messageId":"\#(id)","layout":"MODAL","trigger":{"type":"CUSTOM_EVENT","eventName":"show"},"displayRules":{"minSecondsBetween":0},"content":{"headline":"h"}}]}"#
     }
 
-    private func answer(_ code: Int, _ body: String, _ authenticated: Bool) -> TransportResponse {
+    /// The inbox names the reason, the older routes answer a bare 404.
+    fileprivate static func refusal(_ url: URL) -> String {
+        url.path.contains("/app-inbox/")
+            ? #"{"code":"device_not_found","message":"Device not found"}"# : #"{"message":"Not Found"}"#
+    }
+
+    fileprivate func answer(_ code: Int, _ body: String, _ authenticated: Bool) -> TransportResponse {
         TransportResponse(
             result: code == CODE_NO_RESPONSE ? .retryable : classify(code: code, authenticated: authenticated),
             code: code, body: Data(body.utf8), retryAfterMs: nil)
+    }
+}
+
+/// The inbox routes: one list for each installation and anonymous ID, with card IDs of its own.
+final class FakeInbox {
+    /// The campaigns that are live, in the order the server shows them.
+    var campaigns = ["c1", "c2"]
+    /// More fields for a card, by campaign, or a value that replaces the card.
+    var extra: [String: [String: Any]] = [:]
+    var raw: [Any] = []
+    var person: Any?
+    var ttlSeconds = 300
+    var serverTimeMs: Int64?
+    /// Answered instead, one after the other.
+    var answers: [(code: Int, retryAfterMs: Int64?)] = []
+    /// Answers 400 to a batch that has an action of this type.
+    var refusedType: String?
+    private(set) var lists: [(query: String, headers: [String: String])] = []
+    private(set) var batches: [[String: Any]] = []
+    private(set) var actionHeaders: [[String: String]] = []
+    /// "campaign type", as the server counted them: each action ID once.
+    private(set) var counted: [String] = []
+    private var seen = Set<String>()
+    private var states: [String: Set<String>] = [:]
+    private var owner = ""
+
+    func forget() { states = [:] }
+
+    static func cardId(_ campaign: String, owner: String) -> String { "\(campaign)-of-\(owner)" }
+
+    fileprivate func list(url: URL, headers: [String: String], backend: FakeBackend) -> TransportResponse {
+        let query = url.query ?? ""
+        lists.append((query, headers))
+        let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "installationId" }?.value ?? ""
+        if let missing = backend.missingRoute, url.path.hasSuffix(missing) {
+            return backend.answer(404, #"{"message":"Cannot GET \#(url.path)"}"#, true)
+        }
+        if let answer = scripted() { return answer }
+        if backend.refusesDevices || backend.secrets[id] == nil || backend.secrets[id] != headers["X-Arsel-Device-Auth"] {
+            if backend.refusesDevices { backend.secrets[id] = nil }
+            return backend.answer(404, FakeBackend.refusal(url), true)
+        }
+        owner = "\(id)/\(backend.contact)"
+        let cards: [Any] = campaigns.compactMap { campaign in
+            let cardId = Self.cardId(campaign, owner: owner)
+            let done = states[cardId] ?? []
+            if done.contains("deleted") { return nil }
+            func at(_ type: String) -> Any { done.contains(type) ? "2026-12-28T10:00:00.000Z" : NSNull() }
+            let card: [String: Any] = [
+                "id": cardId, "type": "basic", "content": ["title": "Title \(campaign)", "body": "Body"],
+                "deliveredAt": "2026-12-28T09:00:00.000Z", "viewedAt": at("viewed"), "readAt": at("read"),
+                "clickedAt": at("clicked"),
+            ]
+            return card.merging(extra[campaign] ?? [:]) { $1 }
+        } + raw
+        let text = String(decoding: try! JSONSerialization.data(withJSONObject: cards, options: .sortedKeys), as: UTF8.self)
+        let version = "v\(owner)\(text)".utf8.reduce(UInt64(5381)) { $0 &* 33 &+ UInt64($1) }
+        if headers["If-None-Match"] == "\"\(version)\"" {
+            return TransportResponse(result: .success, code: 304, body: nil, retryAfterMs: nil)
+        }
+        var page: [String: Any] = [
+            "contractVersion": 1, "version": "\(version)", "ttlSeconds": ttlSeconds, "personal": false,
+            "unreadCount": 99, "messages": cards, "nextCursor": NSNull(),
+        ]
+        if let serverTimeMs { page["serverTime"] = InAppParser.isoTimestamp(serverTimeMs) }
+        if let person { page["person"] = person }
+        return backend.answer(200, String(decoding: try! JSONSerialization.data(withJSONObject: page), as: UTF8.self), true)
+    }
+
+    fileprivate func act(_ body: [String: Any], headers: [String: String]) -> TransportResponse {
+        batches.append(body)
+        actionHeaders.append(headers)
+        if let answer = scripted() { return answer }
+        let actions = body["actions"] as! [[String: Any]]
+        if let refusedType, actions.contains(where: { $0["type"] as? String == refusedType }) {
+            return TransportResponse(result: .permanent, code: 400, body: nil, retryAfterMs: nil)
+        }
+        for action in actions where seen.insert(action["actionId"] as! String).inserted {
+            let cardId = action["messageId"] as! String, type = action["type"] as! String
+            guard cardId.hasSuffix("-of-\(owner)") else { continue }
+            let implied = ["read": ["viewed", "read"], "clicked": ["viewed", "read", "clicked"]][type] ?? [type]
+            states[cardId, default: []].formUnion(implied)
+            counted.append("\(cardId.prefix(while: { $0 != "-" })) \(type)")
+        }
+        return MockTransport.ok(body: #"{"results":[]}"#)
+    }
+
+    private func scripted() -> TransportResponse? {
+        guard !answers.isEmpty else { return nil }
+        let next = answers.removeFirst()
+        return TransportResponse(
+            result: next.code == CODE_NO_RESPONSE ? .retryable : classify(code: next.code, authenticated: true),
+            code: next.code, body: nil, retryAfterMs: next.retryAfterMs)
     }
 }
 

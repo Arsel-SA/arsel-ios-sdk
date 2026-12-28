@@ -22,6 +22,10 @@ final class ArselCore {
     private let alreadyInstalled: Bool
     let push: PushController
     let inApp: InAppController
+    private let inboxEngine: InboxEngine
+    private(set) var inbox = ArselInbox.beforeInitialize
+    private let refreshLock = NSLock()
+    private var refreshCalls: [(Bool) -> Void] = []
 
     /// The person as the host last named them. Set by the call itself, not on the serial queue, where
     /// a request can hold a logout up for seconds.
@@ -44,7 +48,8 @@ final class ArselCore {
         deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
         wakeUp: @escaping (DispatchQueue, Int64, @escaping () -> Void) -> Void = { queue, waitMs, work in
             queue.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs)), execute: work)
-        }
+        },
+        onMain: @escaping (@escaping () -> Void) -> Void = { work in DispatchQueue.main.async(execute: work) }
     ) {
         let log = ArselLog(level: config.logLevel)
         self.log = log
@@ -122,6 +127,31 @@ final class ArselCore {
             },
             log: log,
             clock: clock)
+        let secretsRef = self.secrets
+        let serialRef = serial
+        self.inboxEngine = InboxEngine(
+            directory: directory,
+            owner: store.anonymousIdOrCreate(),
+            transport: http,
+            access: {
+                let state = storeRef.current
+                // Before that, the server would answer for the last person or for nobody.
+                guard state.isRegisteredAsCurrentPerson, !state.secretRefused, let secret = secretsRef.read(),
+                      let installationId = state.installationId, let anonymousId = state.anonymousId else { return nil }
+                return InboxEngine.Access(
+                    baseUrl: baseUrl, clientKey: clientKey, installationId: installationId, secret: secret,
+                    anonymousId: anonymousId, externalId: state.externalId)
+            },
+            log: log,
+            clock: clock,
+            wakeUp: { waitMs, work in wakeUp(serialRef, waitMs, work) },
+            onMain: onMain)
+        self.inbox = ArselInbox(engine: inboxEngine, refresh: { [weak self] done in
+            guard let self else { return done(false) }
+            self.refreshInbox(done)
+        })
+        inboxEngine.onDeviceNotFound = { [weak self] in self?.drainer.deviceNotFound() }
+        inboxEngine.onDeviceAccepted = { [weak self] in self?.drainer.deviceAccepted() }
         // Wired here rather than at a later call site: the cold-start session fires from
         // `Arsel.initialize` before any host code runs, so an observer attached afterwards would
         // miss the first `arsel.session_start` of every launch — which is the app-open trigger.
@@ -139,6 +169,11 @@ final class ArselCore {
             self?.push.registerIfNeeded(force: true, repairing: true)
         }
         drainer.onRebound = { [weak self] in self?.inApp.scheduleRefresh?() }
+        drainer.onReady = { [weak self] in
+            // Another person or another installation: another list.
+            self?.inboxEngine.markStale()
+            self?.runInbox()
+        }
         drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
         mirrorExtensionContext()
     }
@@ -191,6 +226,8 @@ final class ArselCore {
                 return
             }
             if let newAnonymousId { self.forgetPerson(newAnonymousId: newAnonymousId) }
+            // An app may identify the same person at every start; only a login is worth a new list.
+            if let externalId, externalId != self.store.current.externalId { self.inboxEngine.markStale() }
             self.store.mutate { state in
                 if let externalId { state.externalId = externalId }
                 if let email { state.email = email }
@@ -200,6 +237,7 @@ final class ArselCore {
             // the caller asked for.
             self.events.trackReserved(EventBodies.identify)
             self.push.registerIfNeeded()
+            self.runInbox()
         }
     }
 
@@ -224,10 +262,12 @@ final class ArselCore {
         namedAnonymousId = id
         store.note(NextPerson(anonymousId: id, externalId: externalId))
         inApp.announceChangeOfPerson()
+        inboxEngine.changeOwner(to: id)
         return id
     }
 
     private func forgetPerson(newAnonymousId: String) {
+        inboxEngine.sendLeftBehind()
         store.mutate { $0.forgetPerson(newAnonymousId: newAnonymousId) }
         inApp.clearAudience()
         push.registerIfNeeded()
@@ -272,7 +312,50 @@ final class ArselCore {
             }
             self.inApp.refresh()
             self.scheduleDrainLocked()
+            // A card may have expired meanwhile.
+            self.inboxEngine.announce()
+            self.runInbox()
         }
+    }
+
+    // MARK: Inbox
+
+    /// A later turn of the serial queue, so an event that is waiting there goes first.
+    private func runInbox() {
+        serial.async { self.inboxEngine.run() }
+    }
+
+    /// Calls made while one is waiting share its answer.
+    private func refreshInbox(_ done: @escaping (Bool) -> Void) {
+        refreshLock.lock()
+        refreshCalls.append(done)
+        let isFirst = refreshCalls.count == 1
+        refreshLock.unlock()
+        guard isFirst else { return }
+        serial.async {
+            self.refreshLock.lock()
+            let calls = self.refreshCalls
+            self.refreshCalls = []
+            self.refreshLock.unlock()
+            if !self.store.current.isRegisteredAsCurrentPerson || self.secrets.read() == nil {
+                self.push.registerIfNeeded(force: true, repairing: true)
+                self.drainOnce(force: false)
+            }
+            let isCurrent = self.inboxEngine.run(isAsked: true)
+            calls.forEach { $0(isCurrent) }
+        }
+    }
+
+    func onNetworkReturned() {
+        serial.async {
+            self.scheduleDrainLocked()
+            self.serial.async { self.inboxEngine.networkReturned() }
+        }
+    }
+
+    /// What the system should send while the app is closed.
+    func unsentInboxRequests(_ handle: @escaping ([InboxEngine.Request]) -> Void) {
+        serial.async { handle(self.inboxEngine.unsentRequests()) }
     }
 
     /// Attach the display surface.
@@ -350,6 +433,7 @@ final class ArselCore {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             serial.async {
                 self.drainOnce(force: true)
+                self.inboxEngine.flush()
                 continuation.resume()
             }
         }
@@ -403,6 +487,13 @@ final class ArselCore {
         guard let groupId = config.appGroupId,
               let container = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: groupId) else { return }
+        let url = container.appendingPathComponent("arsel-extension-context.json")
+        try? extensionContext()?.write(to: url, options: .atomic)
+        #endif
+    }
+
+    /// What `ExtensionContext.decode` reads.
+    func extensionContext() -> Data? {
         var context: [String: Any] = [
             "clientKey": config.clientKey,
             "baseUrl": config.baseUrl,
@@ -411,11 +502,7 @@ final class ArselCore {
         if let accessGroup = config.keychainAccessGroup {
             context["keychainAccessGroup"] = accessGroup
         }
-        let url = container.appendingPathComponent("arsel-extension-context.json")
-        if let data = try? JSONSerialization.data(withJSONObject: context) {
-            try? data.write(to: url, options: .atomic)
-        }
-        #endif
+        return try? JSONSerialization.data(withJSONObject: context)
     }
 
     // MARK: Default storage location

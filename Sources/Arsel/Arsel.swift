@@ -38,6 +38,7 @@ public enum Arsel {
         instance.reportInstall()
         attachInAppPresenter(instance)
         attachLifecycleObservers()
+        keepInboxInStep(instance)
         // Synchronously, so the delegate is patched before launch finishes and cold-start taps count.
         if config.automaticPushTracking { enableAutomaticPushTracking() }
         refreshPermissionState()
@@ -97,6 +98,12 @@ public enum Arsel {
         guard let core = requireCore("optOut") else { return }
         core.optOut()
     }
+
+    // MARK: Inbox
+
+    /// The saved message cards of whoever uses this phone. Never nil: before `initialize()` it is empty and
+    /// every call does nothing.
+    public static var inbox: ArselInbox { core?.inbox ?? .beforeInitialize }
 
     // MARK: Push tokens
 
