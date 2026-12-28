@@ -32,6 +32,11 @@ stays compatible with every released SDK version, so nobody has to update.
   before the first registration is registered without the push token. A device with a token registers once
   more after the update.
   *What to do:* nothing, unless in-app messages should not reach people without push.
+- **That registration can undo a link your server made.** It sends the anonymous ID. A device your server
+  linked to a contact with `POST /v1/push/devices` moves to the anonymous contact if the app never calls
+  `identify()`. A new push token or a new version of your app already did this before.
+  *What to do:* call `identify()` in the app, which lasts, or link the device again after its first start
+  with the update.
 
 ### Added
 
