@@ -105,6 +105,11 @@ final class Drainer {
                     skipped.insert(group[0].id)
                     continue
                 }
+                if group[0].kind == .unsubscribe {
+                    let late = lateOptOuts()
+                    queue.remove(ids: late)
+                    if late.contains(group[0].id) { continue }
+                }
                 if registrationRefused, group[0].kind != .event, group[0].kind != .unsubscribe {
                     skipped.formUnion(group.map(\.id))
                     continue
@@ -135,6 +140,15 @@ final class Drainer {
         let state = store.current
         return request.kind == .unsubscribe && state.rebindPending
             && request.person != nil && request.person == state.anonymousId
+    }
+
+    /// The device moved on before the last person's opt-out could go, and this person has one too: sent
+    /// now, both would count for this one.
+    private func lateOptOuts() -> Set<String> {
+        let state = store.current
+        let optOuts = queue.snapshot().filter { $0.kind == .unsubscribe }
+        guard !state.rebindPending, optOuts.contains(where: { $0.person == state.anonymousId }) else { return [] }
+        return Set(optOuts.filter { $0.person != state.anonymousId }.map(\.id))
     }
 
     /// The server refused the secrets of the last registrations too, so another one can wait. A logout

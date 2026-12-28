@@ -205,6 +205,36 @@ final class DeviceRecoveryTests: XCTestCase {
         XCTAssertEqual(deviceCalls(), ["subscriptions", "unsubscribe"])
     }
 
+    func testTheOptOutsOfTwoPeopleEachGoOutAroundTheLogout() async {
+        let core = await registeredCore()
+        backend.isDown = true
+        core.optOut()
+        core.reset()
+        core.optOut()
+        core.optOut()
+        run(core)
+        backend.isDown = false
+        await settle(core)
+        XCTAssertEqual(deviceCalls(), ["subscriptions", "unsubscribe", "subscriptions", "unsubscribe"])
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    /// Without a secret the first one can only go once the device has moved, where the second one counts.
+    func testTheOptOutsOfTwoPeopleDoNotBothCountForTheSecond() async {
+        let core = await registeredCore()
+        secrets.secret = nil
+        backend.isDown = true
+        core.optOut()
+        core.reset()
+        core.optOut()
+        run(core)
+        backend.isDown = false
+        await settle(core)
+        XCTAssertEqual(deviceCalls().filter { $0 == "unsubscribe" }.count, 1)
+        XCTAssertEqual(deviceCalls().last, "unsubscribe")
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
     /// The newer registration goes to the end of the queue, behind the opt-out.
     func testANewTokenDoesNotLetAnOptOutOvertakeTheLogout() async {
         let core = await registeredCore()

@@ -93,7 +93,8 @@ final class RequestQueue {
             return
         }
         if let key = request.dedupeKey {
-            items.removeAll { $0.dedupeKey == key }
+            // The opt-out of somebody who logged out since is not replaced by the next one's.
+            items.removeAll { $0.dedupeKey == key && $0.person == request.person }
         }
         items.append(request)
         if items.count > maxDepth {
