@@ -186,7 +186,7 @@ final class DrainerTests: XCTestCase {
 
         _ = drainer.drain(context: .testContext())
 
-        XCTAssertTrue(registrationRequested)
+        XCTAssertFalse(registrationRequested, "one is queued already")
         let paths = transport.requests.map(\.url.path)
         XCTAssertTrue(paths.contains("/api/v1/orgs/pub_test/push/subscriptions"), "register was sent")
         // Once the register minted a secret, the engagement goes out in a later pass of
@@ -206,8 +206,8 @@ final class DrainerTests: XCTestCase {
         let drainer = makeDrainer()
         drainer.onNeedsRegistration = { registrationRequested = true }
 
-        guard case .retryLater = drainer.drain(context: .testContext()) else {
-            return XCTFail("expected retryLater")
+        guard case .drained = drainer.drain(context: .testContext()) else {
+            return XCTFail("a refused device must not slow the queue")
         }
         XCTAssertEqual(secrets.secret, "dead-secret", "the server never repeats a secret")
         XCTAssertNil(store.current.lastRegisteredFingerprint)

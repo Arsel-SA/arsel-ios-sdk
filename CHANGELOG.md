@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 - **`identify()` with another `externalId` left the device on the previous person's contact.** It
   now does what `reset()` does first, including a new anonymous ID. The first login of an anonymous
   user still keeps the anonymous ID, so their history merges as before. A blank identifier counts as
-  not given.
+  not given, and so does a blank `externalId` stored by an earlier version.
 - **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
   and the opt-out stays in force.
 - **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
@@ -31,10 +31,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
   installation ID and the SDK logs an error.
 - **Events waited while the organization had push switched off.** The server then refuses the device's
   registration, and everything behind it in the queue stayed there until it was dropped after seven
-  days. Events and an opt-out now go out regardless.
+  days. Events and an opt-out now go out regardless, at their usual pace. The registration is tried
+  again when the app is used, after a wait of its own of up to 7.5 minutes.
 - **An opt-out could be lost.** Made before the first registration had gone through, it was never sent
   and the device was registered anyway; made offline, it was dropped after seven days. It is now sent
-  after the registration and stays queued until it is delivered.
+  after the registration and stays queued until it is delivered. While it cannot be sent it delays
+  nothing else and does not wake the app. An opt-out that 1.4.1 or earlier had refused goes out too.
 
 ## [1.4.1] — 2026-12-13
 

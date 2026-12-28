@@ -2,6 +2,13 @@ import XCTest
 @testable import Arsel
 
 final class RequestQueueTests: XCTestCase {
+    func testAFullQueueKeepsTheOptOut() {
+        let queue = RequestQueue(directory: tempDirectory(), log: quietLog, maxDepth: 3)
+        queue.enqueue(QueuedRequest(id: "o", kind: .unsubscribe, body: "{}", dedupeKey: "unsubscribe", createdAtMs: 0))
+        for id in ["1", "2", "3", "4"] { queue.enqueue(makeQueuedEvent(id: id)) }
+        XCTAssertEqual(queue.snapshot().map(\.id), ["o", "3", "4"])
+    }
+
     func testPersistsAcrossInstancesInOrder() {
         let dir = tempDirectory()
         let first = RequestQueue(directory: dir, log: quietLog)

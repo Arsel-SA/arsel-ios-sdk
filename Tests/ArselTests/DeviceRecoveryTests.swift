@@ -7,6 +7,8 @@ final class DeviceRecoveryTests: XCTestCase {
     private var backend: FakeBackend!
     private var secrets: InMemorySecretStore!
     private var nowMs: Int64 = 1_796_000_000_000
+    private var wakeUps = 0
+    private var attempts: [String: Int] = [:]
 
     override func setUp() {
         super.setUp()
@@ -17,13 +19,41 @@ final class DeviceRecoveryTests: XCTestCase {
         directory = tempDirectory()
         backend = FakeBackend()
         secrets = InMemorySecretStore()
+        wakeUps = 0
+        attempts = [:]
     }
 
     private func makeCore() -> ArselCore {
         ArselCore(
             config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test", logLevel: .none),
             directory: directory, transport: backend, secrets: secrets,
-            clock: { self.nowMs }, deviceSnapshot: { DeviceSnapshot() })
+            clock: { self.nowMs }, deviceSnapshot: { DeviceSnapshot() },
+            wakeUp: { _, _, _ in self.wakeUps += 1 })
+    }
+
+    /// Lets the drains the calls before it caused run, without `flushNow()`, which waits for nothing.
+    private func run(_ core: ArselCore) {
+        for _ in 0..<4 { _ = core.diagnostics() }
+    }
+
+    /// Every request on the wire, answered or refused.
+    private func countAttempts() {
+        backend.onRequest = { path in self.attempts[String(path.split(separator: "/").last!), default: 0] += 1 }
+    }
+
+    /// Somebody who opens the app and does something every hour, for `days`.
+    private func use(_ core: ArselCore, days: Int) {
+        for hour in 0..<(days * 24) {
+            nowMs += 60 * 60 * 1000
+            core.setPushToken("aa", vendor: .apns)
+            core.onForeground()
+            core.track("hour.\(hour)")
+            run(core)
+        }
+    }
+
+    private func sentEvents() -> [String] {
+        backend.sent("/events/send").flatMap { $0["events"] as? [[String: Any]] ?? [$0] }.compactMap { $0["event"] as? String }
     }
 
     /// Twice: work queued by the first drain (a refresh, a registration) runs before the second.
@@ -157,7 +187,148 @@ final class DeviceRecoveryTests: XCTestCase {
         XCTAssertEqual(core.diagnostics().pendingRequests, 0)
     }
 
+    func testEventTrackedAfterARefusedRegistrationGoesOutAtOnce() {
+        backend.refusesRegistration = true
+        countAttempts()
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        for name in ["first", "second"] {
+            core.track(name)
+            engage(core, name)
+            run(core)
+            XCTAssertEqual(sentEvents().last, name)
+        }
+        XCTAssertEqual(attempts["subscriptions"], 1, "the registration waits for its own time")
+        XCTAssertEqual(wakeUps, 0)
+
+        backend.refusesRegistration = false
+        nowMs += 8_000
+        core.track("third")
+        run(core)
+        XCTAssertEqual(backend.registrations.count, 1)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    /// Later drains know as little about whose device it is as the one that was refused.
+    func testWhatDependsOnARefusedRegistrationWaitsInLaterDrainsToo() async {
+        let core = await registeredCore()
+        backend.refusesRegistration = true
+        core.reset()
+        run(core)
+        engage(core, "m1")
+        run(core)
+        XCTAssertEqual(backend.sent("/push/engagements").count, 0)
+    }
+
+    /// 30 days of push switched off, with an opt-out made on the first.
+    func testAnOptOutThatCannotBeSentCostsNothing() {
+        backend.refusesRegistration = true
+        countAttempts()
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        core.optOut()
+        use(core, days: 30)
+
+        XCTAssertEqual(sentEvents().filter { $0.hasPrefix("hour.") }.count, 30 * 24)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 2, "the opt-out and the registration")
+        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 30 * 24 + 1)
+        XCTAssertNil(attempts["unsubscribe"])
+        XCTAssertEqual(wakeUps, 0)
+        print("BOUND push off, 30 days, opted out:", attempts.sorted { $0.key < $1.key }, "wake-ups", wakeUps)
+
+        backend.refusesRegistration = false
+        use(core, days: 1)
+        XCTAssertEqual(backend.registrations.count, 1)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    /// Opened every second, the device still asks at the pace of its own wait.
+    func testARefusedRegistrationIsAskedForAtItsOwnPace() {
+        backend.refusesRegistration = true
+        countAttempts()
+        let core = makeCore()
+        for second in 0..<3_600 {
+            nowMs += 1_000
+            core.setPushToken("aa", vendor: .apns)
+            core.onForeground()
+            core.track("second.\(second)")
+            run(core)
+        }
+        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 20)
+        XCTAssertEqual(sentEvents().filter { $0.hasPrefix("second.") }.count, 3_600)
+        print("BOUND push off, 1 hour of calls every second:", attempts.sorted { $0.key < $1.key }, "wake-ups", wakeUps)
+    }
+
+    /// Registrations go through, and every secret they bring is refused.
+    func testAServerThatRefusesEverySecretIsAskedAtTheDevicesOwnPace() async {
+        let core = await registeredCore()
+        backend.refusesDevices = true
+        countAttempts()
+        core.optOut()
+        for second in 0..<3_600 {
+            nowMs += 1_000
+            core.setPushToken("aa", vendor: .apns)
+            core.onForeground()
+            core.track("second.\(second)")
+            run(core)
+        }
+        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 40)
+        XCTAssertLessThanOrEqual(attempts["unsubscribe"]!, 40)
+        XCTAssertEqual(sentEvents().filter { $0.hasPrefix("second.") }.count, 3_600)
+        XCTAssertEqual(wakeUps, 0)
+        print("BOUND every secret refused, 1 hour of calls every second:", attempts.sorted { $0.key < $1.key }, "wake-ups", wakeUps)
+
+        backend.refusesDevices = false
+        use(core, days: 1)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    func testARefusedDeviceIsNotRegisteredAgainEachTimeTheHostHandsOverItsToken() async {
+        let core = await registeredCore()
+        backend.refusesDevices = true
+        countAttempts()
+        engage(core, "m1")
+        for _ in 0..<600 {
+            nowMs += 1_000
+            core.setPushToken("aa", vendor: .apns)
+            run(core)
+        }
+        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 15)
+
+        // A logout is not a repair: it goes out at once.
+        let before = attempts["subscriptions"]!
+        core.reset()
+        run(core)
+        XCTAssertEqual(attempts["subscriptions"], before + 1)
+    }
+
     // MARK: Opt-out
+
+    /// 1.4.1 dropped the secret and what it knew of the registration on a 404, and kept the opt-out.
+    func testAnOptOutRefusedOnAReleasedVersionGoesOutAndDelaysNothing() throws {
+        try Data(#"{"installationId":"i","anonymousId":"a","pushToken":"aa","pushVendor":"apns","optedOut":true,"installReported":true}"#.utf8)
+            .write(to: directory.appendingPathComponent("state.json"))
+        let optOut = QueuedRequest(id: "o", kind: .unsubscribe, body: "{}", dedupeKey: "unsubscribe", createdAtMs: nowMs)
+        try JSONEncoder().encode([optOut]).write(to: directory.appendingPathComponent("queue.json"))
+        backend.secrets["i"] = "lost"
+        backend.refusesRegistration = true
+        let core = makeCore()
+        for name in ["first", "second"] {
+            core.track(name)
+            run(core)
+            XCTAssertEqual(sentEvents().last, name)
+        }
+        XCTAssertEqual(wakeUps, 0)
+
+        backend.refusesRegistration = false
+        use(core, days: 1)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
 
     func testOptOutBeforeTheFirstRegistrationLandedWins() async {
         let core = makeCore()

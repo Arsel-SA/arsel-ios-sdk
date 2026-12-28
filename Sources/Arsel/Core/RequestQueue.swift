@@ -81,13 +81,22 @@ final class RequestQueue {
     func snapshot() -> [QueuedRequest] { items }
 
     func enqueue(_ request: QueuedRequest) {
+        // The same registration again keeps the wait of the one the server refused.
+        if request.kind == .register, let fingerprint = request.commitFingerprint,
+           items.contains(where: { $0.kind == .register && $0.commitFingerprint == fingerprint }) { return }
         if let key = request.dedupeKey {
             items.removeAll { $0.dedupeKey == key }
         }
         items.append(request)
         if items.count > maxDepth {
             log.w("request queue exceeded \(maxDepth) — dropping oldest")
-            items.removeFirst(items.count - maxDepth)
+            // Never an opt-out: it can wait here for long, and lost it would leave the device subscribed.
+            var excess = items.count - maxDepth
+            items.removeAll {
+                guard excess > 0, $0.kind != .unsubscribe else { return false }
+                excess -= 1
+                return true
+            }
         }
         persist()
     }

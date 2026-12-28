@@ -51,6 +51,8 @@ final class FakeBackend: Transport {
     var givesSecrets = true
     /// What it answers while the organization has push switched off.
     var refusesRegistration = false
+    /// Refuses every device and forgets it, so the next registration brings a secret it refuses too.
+    var refusesDevices = false
     var missingRoute: String?
     /// Runs while a request is on the wire.
     var onRequest: ((String) -> Void)?
@@ -72,7 +74,8 @@ final class FakeBackend: Transport {
         if let missingRoute, url.path.hasSuffix(missingRoute) {
             return answer(404, #"{"message":"Cannot POST \#(url.path)"}"#, authenticated)
         }
-        if authenticated, secrets[id] == nil || secrets[id] != headers["X-Arsel-Device-Auth"] {
+        if authenticated, refusesDevices || secrets[id] == nil || secrets[id] != headers["X-Arsel-Device-Auth"] {
+            if refusesDevices { secrets[id] = nil }
             return answer(404, #"{"message":"Not Found"}"#, authenticated)
         }
         if refusesRegistration, url.path.hasSuffix("/push/subscriptions") {

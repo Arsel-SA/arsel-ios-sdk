@@ -33,6 +33,7 @@ final class ArselCore {
     private var consecutiveFailures = 0
     private var retryNotBeforeMs: Int64 = 0
     private let clock: () -> Int64
+    private let wakeUp: (DispatchQueue, Int64, @escaping () -> Void) -> Void
 
     init(
         config: ArselConfig,
@@ -40,11 +41,15 @@ final class ArselCore {
         transport: Transport? = nil,
         secrets: SecretStore? = nil,
         clock: @escaping () -> Int64 = nowMillis,
-        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture
+        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
+        wakeUp: @escaping (DispatchQueue, Int64, @escaping () -> Void) -> Void = { queue, waitMs, work in
+            queue.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs)), execute: work)
+        }
     ) {
         let log = ArselLog(level: config.logLevel)
         self.log = log
         self.clock = clock
+        self.wakeUp = wakeUp
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
@@ -81,7 +86,7 @@ final class ArselCore {
         self.events = EventController(store: store, enqueue: enqueueRef, log: log, clock: clock)
         self.push = PushController(
             store: store, enqueue: enqueueRef, log: log, clock: clock, deviceSnapshot: deviceSnapshot,
-            isRegistrationQueued: { queueRef.snapshot().contains { $0.kind == .register } })
+            isQueued: { kind in queueRef.snapshot().contains { $0.kind == kind } })
         self.sessions = SessionTracker(store: store, events: events, clock: clock)
         self.installs = InstallTracker(store: store, events: events)
 
@@ -367,7 +372,7 @@ final class ArselCore {
             clientKey: config.clientKey,
             baseUrl: baseUrl,
             installationId: store.installationIdOrCreate())
-        switch drainer.drain(context: context) {
+        switch drainer.drain(context: context, force: force) {
         case .drained:
             consecutiveFailures = 0
             retryNotBeforeMs = 0
@@ -377,9 +382,7 @@ final class ArselCore {
                 attempt: consecutiveFailures,
                 retryAfterMs: retryAfterMs)
             retryNotBeforeMs = clock() + waitMs
-            serial.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs))) {
-                self.drainOnce(force: false)
-            }
+            wakeUp(serial, waitMs) { self.drainOnce(force: false) }
         }
     }
 
