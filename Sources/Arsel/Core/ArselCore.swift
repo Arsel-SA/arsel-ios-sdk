@@ -176,7 +176,7 @@ final class ArselCore {
         drainer.onReady = { [weak self] in
             // Another person or another installation: another list.
             self?.inboxEngine.markStale()
-            self?.runInbox()
+            self?.runInboxOnline()
         }
         drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
         mirrorExtensionContext()
@@ -322,7 +322,7 @@ final class ArselCore {
             self.scheduleDrainLocked()
             // A card may have expired meanwhile.
             self.inboxEngine.announce()
-            self.runInbox()
+            self.runInboxOnline()
         }
     }
 
@@ -331,6 +331,11 @@ final class ArselCore {
     /// A later turn of the serial queue, so an event that is waiting there goes first.
     private func runInbox() {
         serial.async { self.inboxEngine.run() }
+    }
+
+    /// The same when there may be a network again.
+    private func runInboxOnline() {
+        serial.async { self.inboxEngine.networkReturned() }
     }
 
     /// Calls made while one is waiting share its answer.
@@ -357,7 +362,7 @@ final class ArselCore {
     func onNetworkReturned() {
         serial.async {
             self.scheduleDrainLocked()
-            self.serial.async { self.inboxEngine.networkReturned() }
+            self.runInboxOnline()
         }
     }
 

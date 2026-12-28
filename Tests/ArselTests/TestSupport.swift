@@ -53,7 +53,7 @@ final class FakeBackend: Transport {
     var refusesRegistration = false
     /// The organization has push switched off: a push token gets the same bare 404.
     var hasPushOff = false
-    /// Released before devices could register without a token.
+    /// Released before devices could register without a token. With push off it answers 404 to every one.
     var needsToken = false
     /// Refuses every device and forgets it, so the next registration brings a secret it refuses too.
     var refusesDevices = false
@@ -84,7 +84,7 @@ final class FakeBackend: Transport {
             return answer(404, Self.refusal(url), authenticated)
         }
         if url.path.hasSuffix("/push/subscriptions") {
-            if refusesRegistration || (hasPushOff && json["deviceToken"] != nil) {
+            if refusesRegistration || (hasPushOff && (needsToken || json["deviceToken"] != nil)) {
                 return answer(404, #"{"message":"Not Found"}"#, authenticated)
             }
             if needsToken, json["deviceToken"] == nil {

@@ -208,7 +208,7 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.batches.count, 0)
 
         let happenedAt = nowMs
-        pass(500, core)
+        pass(2_000, core)
         XCTAssertEqual(inbox.batches.count, 1)
         let batch = inbox.batches[0]
         XCTAssertEqual(types(batch), ["viewed", "read", "clicked", "deleted"])
@@ -231,7 +231,7 @@ final class InboxTests: XCTestCase {
         inbox.campaigns = (0..<60).map { "c\($0)" }
         let core = openedCore()
         core.inbox.snapshot.cards.forEach { core.inbox.markViewed($0.id) }
-        pass(500, core)
+        pass(2_000, core)
         XCTAssertEqual(inbox.batches.map { types($0).count }, [50, 10])
     }
 
@@ -242,7 +242,7 @@ final class InboxTests: XCTestCase {
         core.inbox.markRead(id("c1", core))
         core.inbox.markClicked(id("c2", core))
         core.inbox.delete(id("c3", core))
-        pass(500, core)
+        pass(2_000, core)
         XCTAssertEqual(Set(inbox.counted), ["c1 read", "c3 deleted"])
         let calls = inbox.batches.count
         refresh(core)
@@ -259,7 +259,7 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(refresh(core))
         backend.onRequest = nil
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 0)
-        pass(500, core)
+        pass(2_000, core)
         XCTAssertEqual(inbox.counted, ["c1 read", "c2 read"])
     }
 
@@ -272,7 +272,7 @@ final class InboxTests: XCTestCase {
         refresh(core)
         backend.onRequest = nil
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 1)
-        pass(500, core)
+        pass(2_000, core)
         refresh(core)
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 1)
         XCTAssertEqual(inbox.counted, ["c1 read"])
@@ -320,7 +320,7 @@ final class InboxTests: XCTestCase {
         for request in handedOver {
             _ = backend.post(url: request.url, body: request.body, headers: request.headers, authenticated: true)
         }
-        pass(500, core)
+        pass(2_000, core)
         XCTAssertEqual(inbox.batches.count, 2)
         XCTAssertEqual(inbox.counted, ["c1 read"])
     }
@@ -330,7 +330,7 @@ final class InboxTests: XCTestCase {
         let core = openedCore()
         backend.isDown = true
         core.inbox.markRead(id("c1", core))
-        pass(500, core)
+        pass(2_000, core)
         let requests = handOver(core)
         XCTAssertEqual(requests.map(\.url.path), ["/api/v1/orgs/pub_test/app-inbox/actions"])
         XCTAssertEqual(requests.first?.headers["X-Arsel-Device-Auth"], secrets.secret)
@@ -394,6 +394,66 @@ final class InboxTests: XCTestCase {
         core.inbox.markRead(id("c1", core))
         await core.flushNow()
         XCTAssertEqual(inbox.counted, ["c1 read"])
+    }
+
+    func testMarksOfAFewSecondsAreOneOrTwoRequests() {
+        inbox.campaigns = (1...10).map { "c\($0)" }
+        let core = openedCore()
+        for number in 1...10 {
+            core.inbox.markViewed(id("c\(number)", core))
+            pass(300, core)
+        }
+        pass(2_000, core)
+        XCTAssertEqual(inbox.batches.count, 2)
+        XCTAssertEqual(inbox.counted.count, 10)
+    }
+
+    func testMarksThatWaitForTheirRequestOutliveTheApp() {
+        inbox.campaigns = (1...10).map { "c\($0)" }
+        var core = openedCore()
+        core.inbox.snapshot.cards.forEach { core.inbox.markViewed($0.id) }
+        XCTAssertEqual(inbox.batches.count, 0)
+        let handedOver = handOver(core).map { try! JSONSerialization.jsonObject(with: $0.body) as! [String: Any] }
+        XCTAssertEqual(handedOver.map { types($0).count }, [10], "in the background")
+
+        core = openedCore()
+        XCTAssertEqual(inbox.counted.count, 10, "at the next start after a kill")
+    }
+
+    /// Eleven minutes in which only the inbox gets no answer and tries again at its own pace.
+    private func offline(_ core: ArselCore) {
+        backend.isDown = true
+        pass(3_600_000, core)
+        core.onForeground()
+        run(core)
+        for _ in 0..<660 { pass(1_000, core) }
+        backend.isDown = false
+    }
+
+    func testALongTimeOfflineHoldsUpNothingOnceThereIsANetwork() {
+        for comesBack in [{ $0.onForeground() }, { $0.onNetworkReturned() }] as [(ArselCore) -> Void] {
+            directory = tempDirectory()
+            let core = openedCore()
+            offline(core)
+            core.inbox.markRead(id("c1", core))
+            let (lists, batches) = (inbox.lists.count, inbox.batches.count)
+            pass(2_000, core)
+            XCTAssertEqual(inbox.batches.count, batches, "its own pace, as nothing says there is a network")
+            comesBack(core)
+            run(core)
+            XCTAssertEqual([inbox.lists.count, inbox.batches.count], [lists + 1, batches + 1])
+        }
+    }
+
+    func testALogoutAfterALongTimeOfflineSendsWhatWasDoneAndLoadsTheNextList() {
+        let core = openedCore()
+        offline(core)
+        core.inbox.markRead(id("c1", core))
+        core.reset()
+        run(core)
+        XCTAssertEqual(inbox.counted, ["c1 read"])
+        XCTAssertEqual(campaigns(core), ["c1", "c2"])
+        XCTAssertEqual(core.inbox.snapshot.unreadCount, 2)
     }
 
     // MARK: Whose list
@@ -627,7 +687,7 @@ final class InboxTests: XCTestCase {
         core = openedCore()
         core.onNetworkReturned()
         core.inbox.markRead(id("c1", core))
-        pass(1_000, core)
+        pass(2_000, core)
         let flushed = expectation(description: "flushed")
         Task { [core] in
             await core.flushNow()
@@ -654,12 +714,71 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(campaigns(core), ["c1", "c2"])
     }
 
+    func testAnEarlyRefreshThatFailsLeavesTheServersWait() {
+        for code in [503, CODE_NO_RESPONSE] {
+            directory = tempDirectory()
+            let core = openedCore()
+            nowMs += 3_600_000
+            inbox.answers = [(429, 300_000), (code, nil)]
+            XCTAssertFalse(refresh(core))
+            nowMs += 10_000
+            XCTAssertFalse(refresh(core))
+            let calls = inbox.lists.count
+            core.onNetworkReturned()
+            pass(280_000, core)
+            XCTAssertEqual(inbox.lists.count, calls, "by itself after \(code)")
+            XCTAssertFalse(refresh(core))
+            XCTAssertEqual(inbox.lists.count, calls, "a second early try after \(code)")
+            pass(10_000, core)
+            XCTAssertEqual(inbox.lists.count, calls + 1, "the end of the wait after \(code)")
+        }
+    }
+
+    func testAWaitTheServerCausedHoldsForEverythingButRefresh() {
+        for (code, retryAfterMs) in [(429, 600_000), (503, 600_000), (404, nil)] as [(Int, Int64?)] {
+            directory = tempDirectory()
+            let core = openedCore()
+            nowMs += 3_600_000
+            inbox.answers = [(code, retryAfterMs)]
+            core.onForeground()
+            run(core)
+            core.inbox.markRead(id("c1", core))
+            pass(2_000, core)
+            let calls = inbox.lists.count, batches = inbox.batches.count
+            core.onNetworkReturned()
+            core.onForeground()
+            run(core)
+            core.reset()
+            run(core)
+            XCTAssertEqual([inbox.lists.count, inbox.batches.count], [calls, batches], "after \(code)")
+            XCTAssertTrue(refresh(core))
+        }
+    }
+
+    /// Tries without an answer must not turn a server's wait into a longer one that also holds.
+    func testRefreshesWithoutAnAnswerDoNotLengthenTheServersWait() {
+        let core = openedCore()
+        nowMs += 3_600_000
+        inbox.answers = [(503, 600_000)]
+        core.onForeground()
+        run(core)
+        nowMs += 590_000
+        backend.isDown = true
+        for _ in 0..<10 { XCTAssertFalse(refresh(core)) }
+        pass(10_000, core)
+        backend.isDown = false
+        let calls = inbox.lists.count
+        core.onNetworkReturned()
+        run(core)
+        XCTAssertEqual(inbox.lists.count, calls + 1)
+    }
+
     func testAMissingRouteWaitsAnHourAndCostsNeitherTheSecretNorTheActions() {
         let core = openedCore()
         let (installation, secret) = (core.diagnostics().installationId, secrets.secret)
         backend.missingRoute = "/app-inbox/actions"
         core.inbox.markRead(id("c1", core))
-        pass(500, core)
+        pass(2_000, core)
         backend.missingRoute = nil
         pass(3_500_000, core)
         core.onForeground()
@@ -818,7 +937,7 @@ final class InboxTests: XCTestCase {
             // Whatever makes it register again later, the list stays the same one.
             core.inbox.markRead(id("c1", core))
             core.inbox.delete(id("c2", core))
-            pass(500, core)
+            pass(2_000, core)
             core.setPushToken(opensInboxOnly ? "bb" : "cc", vendor: .apns)
             run(core)
             XCTAssertEqual(calls.filter { $0 == "subscriptions" }.count, 2)
@@ -852,7 +971,7 @@ final class InboxTests: XCTestCase {
         runMain()
         XCTAssertEqual(recorder.seen.map(\.unreadCount), [2, 1])
         core.inbox.markViewed(id("c2", core))
-        pass(500, core)
+        pass(2_000, core)
         runMain()
         XCTAssertEqual(recorder.seen.count, 2, "nothing the app can see has changed")
 

@@ -100,22 +100,40 @@ final class RegistrationWithoutTokenTests: XCTestCase {
     /// The app can reach phones before the server takes a registration without a token.
     func testAnOlderServerIsAskedAtTheDevicesOwnPaceAndGetsTheTokenAtOnce() {
         backend.needsToken = true
-        countAttempts()
-        let core = makeCore()
-        for step in 0..<360 {
-            nowMs += 10_000
-            core.onForeground()
-            core.track("step.\(step)")
-            run(core)
-        }
-        XCTAssertLessThanOrEqual(attempts, 20)
-        let events = backend.sent("/events/send").flatMap { $0["events"] as? [[String: Any]] ?? [$0] }
-        XCTAssertEqual(events.filter { ($0["event"] as? String)?.hasPrefix("step.") == true }.count, 360)
+        for isPushOff in [false, true] {
+            directory = tempDirectory()
+            secrets.secret = nil
+            backend.hasPushOff = isPushOff
+            attempts = 0
+            countAttempts()
+            let before = steps(), registered = tokens.count
+            let core = makeCore()
+            for step in 0..<360 {
+                nowMs += 10_000
+                core.onForeground()
+                core.track("step.\(step)")
+                run(core)
+            }
+            XCTAssertLessThanOrEqual(attempts, 20, "push off: \(isPushOff)")
+            XCTAssertEqual(steps() - before, 360)
 
-        core.setPushToken("aa", vendor: .apns)
-        run(core)
-        XCTAssertEqual(tokens, ["aa"])
-        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+            core.setPushToken("aa", vendor: .apns)
+            run(core)
+            if isPushOff {
+                XCTAssertEqual(tokens.count, registered)
+                backend.hasPushOff = false
+                nowMs += 86_400_000
+                core.onForeground()
+                run(core)
+            }
+            XCTAssertEqual(tokens.dropFirst(registered), ["aa"])
+            XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+        }
+    }
+
+    private func steps() -> Int {
+        backend.sent("/events/send").flatMap { $0["events"] as? [[String: Any]] ?? [$0] }
+            .filter { ($0["event"] as? String)?.hasPrefix("step.") == true }.count
     }
 
     /// The server learns the anonymous ID of the inbox from a registration, and 1.4.1 sent its last one

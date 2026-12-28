@@ -49,7 +49,8 @@ Call `markViewed` when the user can see the card. In SwiftUI, `onAppear` is not 
 `ScrollView` calls it for every card at once, also for those below the screen, and they would all count as
 viewed. The sample app (`InboxSection.swift`) checks that the middle of the card is on the screen.
 
-Each shows in the snapshot at once and is sent in the background. A repeat does nothing.
+Each shows in the snapshot at once and is sent in the background, together with those of the next two seconds.
+A repeat does nothing.
 
 The SDK opens no links. For a tapped button, look at `button.action`:
 

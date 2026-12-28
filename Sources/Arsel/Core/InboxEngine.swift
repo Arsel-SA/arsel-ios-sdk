@@ -52,9 +52,11 @@ final class InboxEngine: @unchecked Sendable {
         var isStale = true
         /// The server's clock minus this phone's, to hide expired cards at the right time.
         var clockSkewMs: Int64 = 0
-        // The wait the server asked for. It is about this phone, so it outlives a change of person.
+        // The wait before the next call. It is about this phone, so it outlives a change of person.
         var waitFromMs: Int64 = 0
         var waitMs: Int64 = 0
+        /// The wait is this SDK's own pace while nothing answers, not one a server's answer caused.
+        var isUnanswered = false
         var failures = 0
         /// How many of the last answers in a row were a 429.
         var refusals = 0
@@ -171,7 +173,8 @@ final class InboxEngine: @unchecked Sendable {
             return isSendPlanned
         }
         guard isPlanned == false else { return }
-        // A short wait, so scrolling past ten cards is one request.
+        // Together with what follows shortly, because the server counts requests. Already saved, so nothing is
+        // lost when the app goes first.
         wakeUp(Self.sendDelayMs) { [weak self] in
             self?.locked { self?.isSendPlanned = false }
             self?.run()
@@ -187,7 +190,7 @@ final class InboxEngine: @unchecked Sendable {
             if !unsent.isEmpty { leftBehind = (saved.owner, unsent) }
             var next = Saved(owner: owner)
             next.clockSkewMs = saved.clockSkewMs
-            (next.waitFromMs, next.waitMs) = (saved.waitFromMs, saved.waitMs)
+            (next.waitFromMs, next.waitMs, next.isUnanswered) = (saved.waitFromMs, saved.waitMs, saved.isUnanswered)
             (next.failures, next.refusals, next.hasAskedEarly) = (saved.failures, saved.refusals, saved.hasAskedEarly)
             saved = next
             cards = []
@@ -279,10 +282,11 @@ final class InboxEngine: @unchecked Sendable {
         _ = sendUnsent(access)
     }
 
-    /// The network is back: no reason to sit out a wait that began without one.
+    /// The network may be back: no reason to sit out a wait that began because nothing answered. One that an
+    /// answer caused stays.
     func networkReturned() {
         locked {
-            if saved.failures > 0, !isHeldByServer { change(saved.owner) { $0.waitMs = 0 } }
+            if saved.isUnanswered, saved.waitMs > 0 { change(saved.owner) { $0.waitMs = 0 } }
         }
         run()
     }
@@ -294,7 +298,8 @@ final class InboxEngine: @unchecked Sendable {
         guard let left = locked({ () -> (owner: String, actions: [Action])? in
             defer { leftBehind = nil }
             return leftBehind
-        }), isWaitOver(), let access = access(), access.anonymousId == left.owner else { return {} }
+        }), locked({ saved.isUnanswered }) || isWaitOver(),
+            let access = access(), access.anonymousId == left.owner else { return {} }
         return {
             for batch in Self.batches(left.actions) {
                 guard self.send(batch, access).result == .success else { return }
@@ -319,7 +324,7 @@ final class InboxEngine: @unchecked Sendable {
         locked { !(0..<saved.waitMs).contains(clock() - saved.waitFromMs) }
     }
 
-    /// The server said how long to wait, and that is not over.
+    /// The server is refusing calls for now, and said for how long.
     private var isHeldByServer: Bool { locked { saved.refusals > 0 && !isWaitOver() } }
 
     /// One timer at a time, unless a new one is due earlier.
@@ -464,9 +469,19 @@ final class InboxEngine: @unchecked Sendable {
         }
         var waitMs: Int64 = 0
         let isCurrent = change(access.anonymousId) {
-            waitMs = Self.waitMs(after: response, failures: $0.failures, refusals: $0.refusals)
-            if response.code == 429 { $0.refusals += 1 } else { ($0.failures, $0.refusals) = ($0.failures + 1, 0) }
-            ($0.waitFromMs, $0.waitMs) = (clock(), waitMs)
+            let now = clock(), passed = now - $0.waitFromMs, isUnanswered = response.code == CODE_NO_RESPONSE
+            // What is left of a wait an answer caused. An early try that fails never ends it sooner, and one
+            // without an answer does not change it.
+            let left = !$0.isUnanswered && (0..<$0.waitMs).contains(passed) ? $0.waitMs - passed : 0
+            let next = Self.waitMs(after: response, failures: $0.failures, refusals: $0.refusals)
+            waitMs = left > 0 && isUnanswered ? left : max(next, left)
+            if response.code == 429 {
+                $0.refusals += 1
+            } else {
+                $0.failures += 1
+                if left == 0 { $0.refusals = 0 }
+            }
+            ($0.waitFromMs, $0.waitMs, $0.isUnanswered) = (now, waitMs, isUnanswered && left == 0)
         }
         if isCurrent { planRun(in: waitMs) }
         return false
@@ -507,7 +522,7 @@ final class InboxEngine: @unchecked Sendable {
         data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }
 
-    private static let sendDelayMs: Int64 = 500
+    private static let sendDelayMs: Int64 = 2_000
     private static let hourMs: Int64 = 3_600_000
     private static let dayMs: Int64 = 24 * hourMs
     private static let defaultTtlMs: Int64 = 300_000
