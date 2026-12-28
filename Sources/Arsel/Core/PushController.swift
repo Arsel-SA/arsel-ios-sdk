@@ -42,26 +42,32 @@ final class PushController {
     /// (or `force`). The fingerprint is committed only when a drain confirms a 2xx.
     /// `repairing`: the device needs a secret before anything it queued can go out.
     func registerIfNeeded(force: Bool = false, repairing: Bool = false) {
+        // Opted out before the server knew this device: it registers all the same, because the inbox needs
+        // no push, but its token stays here and the opt-out follows the registration.
+        let isFirstAfterOptOut = store.current.optedOut && !store.current.tokenWithheld
+            && !mayBeKnownToServer
+        if isFirstAfterOptOut { store.mutate { $0.tokenWithheld = true } }
         let state = store.current
-        // After an opt-out, only a device the server knows or may know, and only to move it off the
-        // person who logged out or to get a secret back. The server keeps the opt-out through both, and
+        // After any other opt-out, only to move the device off the person who logged out, to tell the
+        // server who uses it, or to get a secret back. The server keeps the opt-out through all three, and
         // one that is still queued follows the registration.
-        guard !state.optedOut
+        guard !state.optedOut || (state.tokenWithheld && !state.isKnownToServer)
             || ((state.isKnownToServer || isQueued(.unsubscribe)) && (repairing || state.rebindPending)) else {
             log.i("push is opted out on this device — not registering")
             return
         }
-        guard let token = state.pushToken, let vendorRaw = state.pushVendor,
-              let vendor = ArselPushVendor(rawValue: vendorRaw) else {
-            // Ordinary: events flow with no push token at all. Registration happens
-            // when the host passes one in.
-            return
+        // Without a token the device registers for the inbox and in-app messages, and again once the host
+        // passes one in.
+        var push: (vendor: ArselPushVendor, token: String, apnsEnvironment: String)?
+        if !state.tokenWithheld, let token = state.pushToken,
+           let vendor = state.pushVendor.flatMap(ArselPushVendor.init(rawValue:)) {
+            push = (vendor, token, ApnsEnvironment.current)
         }
 
         let anonymousId = store.anonymousIdOrCreate()
         let device = snapshotWithStatus()
         let fingerprint = [
-            vendor.rawValue, token, anonymousId, ApnsEnvironment.current,
+            push?.vendor.rawValue ?? "", push?.token ?? "", anonymousId, ApnsEnvironment.current,
             device.enablementStatus ?? "", device.appVersion ?? "",
             device.osVersion ?? "", device.deviceTimezone ?? "", device.deviceLocale ?? "",
         ].joined(separator: "|")
@@ -72,10 +78,8 @@ final class PushController {
 
         let body = PushBodies.register(
             installationId: store.installationIdOrCreate(),
-            vendor: vendor,
-            deviceToken: token,
+            push: push,
             anonymousId: anonymousId,
-            apnsEnvironment: ApnsEnvironment.current,
             device: device)
         guard let json = serialize(body) else { return }
         enqueue(QueuedRequest(
@@ -87,15 +91,22 @@ final class PushController {
             dedupeKey: "register",
             createdAtMs: clock(),
             commitFingerprint: fingerprint))
+        if isFirstAfterOptOut { enqueueOptOut() }
+    }
+
+    /// A queued registration may have reached the server without us hearing back.
+    private var mayBeKnownToServer: Bool {
+        store.current.isKnownToServer || isQueued(.register) || isQueued(.unsubscribe)
     }
 
     /// Report polled permission / token facts without a full registration.
     func reportState() {
         let state = store.current
-        guard !state.optedOut, let token = state.pushToken else { return }
-        guard state.lastRegisteredFingerprint != nil else {
+        guard !state.optedOut else { return }
+        guard let token = state.pushToken, state.lastRegisteredFingerprint != nil else {
             // Never registered: the state route needs device auth, which only a
-            // registration mints. Register instead — it carries the same facts.
+            // registration mints. Register instead — it carries the same facts. So does a device
+            // without a token, which has nothing else to report.
             registerIfNeeded()
             return
         }
@@ -123,12 +134,15 @@ final class PushController {
     /// which never touches push.
     func optOut() {
         store.mutate { $0.optedOut = true }
-        // A queued registration may have reached the server without us hearing back, so it is followed
-        // by the opt-out and not dropped.
-        guard store.current.isKnownToServer || isQueued(.register) else {
-            log.i("push opt-out recorded locally — this device never completed a registration, nothing to revoke")
+        // A queued registration is followed by the opt-out and not dropped.
+        guard mayBeKnownToServer else {
+            registerIfNeeded()
             return
         }
+        enqueueOptOut()
+    }
+
+    private func enqueueOptOut() {
         let body = PushBodies.unsubscribe(installationId: store.installationIdOrCreate())
         guard let json = serialize(body) else { return }
         enqueue(QueuedRequest(

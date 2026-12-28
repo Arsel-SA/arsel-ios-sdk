@@ -81,13 +81,16 @@ final class StateStoreUpgradeTests: XCTestCase {
                 directory: directory, transport: transport, secrets: InMemorySecretStore())
             core.track("browsed")
             await core.flushNow()
-            XCTAssertNil(transport.requests.last?.body["external_id"])
+            func lastEvent() -> [String: Any]? {
+                transport.requests.last { $0.url.path == "/v1/events/send" }?.body
+            }
+            XCTAssertNil(lastEvent()?["external_id"])
             core.identify(externalId: "u-1")
             await core.flushNow()
 
             XCTAssertEqual(core.anonymousId, "before")
-            XCTAssertEqual(transport.requests.last?.body["external_id"] as? String, "u-1")
-            XCTAssertEqual(transport.requests.last?.body["anonymous_id"] as? String, "before")
+            XCTAssertEqual(lastEvent()?["external_id"] as? String, "u-1")
+            XCTAssertEqual(lastEvent()?["anonymous_id"] as? String, "before")
         }
     }
 
@@ -118,6 +121,8 @@ final class StateStoreUpgradeTests: XCTestCase {
             $0.lastRegisteredFingerprint = "f"
             $0.registeredOnce = true
             $0.rebindPending = true
+            $0.registeredAnonymousId = "a"
+            $0.tokenWithheld = true
             $0.secretRefused = true
             $0.renewedAtMs = 4
             $0.enablementStatus = "AUTHORIZED"

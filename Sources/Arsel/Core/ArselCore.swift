@@ -265,10 +265,9 @@ final class ArselCore {
             // covers a foreground that did NOT open a new session — inside the 30-minute gap the
             // catalogue can still have gone stale.
             self.sessions.onForeground()
-            // A logout the server has not confirmed, or a secret that is gone: neither may wait for
-            // the host to hand over a token again.
-            let state = self.store.current
-            if state.rebindPending || (state.isKnownToServer && self.secrets.read() == nil) {
+            // A device the server does not have as this person, or a secret that is gone: neither may
+            // wait for the host to hand over a token, which it may never get.
+            if !self.store.current.isRegisteredAsCurrentPerson || self.secrets.read() == nil {
                 self.push.registerIfNeeded(force: true, repairing: true)
             }
             self.inApp.refresh()

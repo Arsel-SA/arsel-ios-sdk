@@ -125,7 +125,7 @@ final class DeviceRecoveryTests: XCTestCase {
         let core = await registeredCore()
         let before = backend.registrations.count
         engage(core, "m1")
-        await core.flushNow()
+        run(core)
         XCTAssertLessThanOrEqual(backend.registrations.count - before, 2)
     }
 
@@ -261,7 +261,7 @@ final class DeviceRecoveryTests: XCTestCase {
             run(core)
             XCTAssertEqual(sentEvents().last, name)
         }
-        XCTAssertEqual(attempts["subscriptions"], 1, "the registration waits for its own time")
+        XCTAssertEqual(attempts["subscriptions"], 2, "with the token and without it, then it waits for its own time")
         XCTAssertEqual(wakeUps, 0)
 
         backend.refusesRegistration = false
@@ -295,7 +295,7 @@ final class DeviceRecoveryTests: XCTestCase {
 
         XCTAssertEqual(sentEvents().filter { $0.hasPrefix("hour.") }.count, 30 * 24)
         XCTAssertEqual(core.diagnostics().pendingRequests, 2, "the opt-out and the registration")
-        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 30 * 24 + 1)
+        XCTAssertLessThanOrEqual(attempts["subscriptions"]!, 30 * 24 + 2)
         XCTAssertNil(attempts["unsubscribe"])
         XCTAssertEqual(wakeUps, 0)
         print("BOUND push off, 30 days, opted out:", attempts.sorted { $0.key < $1.key }, "wake-ups", wakeUps)

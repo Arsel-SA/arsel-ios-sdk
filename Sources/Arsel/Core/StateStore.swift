@@ -28,6 +28,11 @@ struct PersistedState: Codable {
     var registeredOnce: Bool = false
     /// True from logout until the server confirms this device moved to the new anonymous contact.
     var rebindPending: Bool = false
+    /// The anonymous ID of the last registration the server confirmed. The inbox belongs to the device
+    /// and this ID, so nothing asks for it until the two agree. Nil in files of 1.4.1 and older.
+    var registeredAnonymousId: String?
+    /// The user opted out before the server knew this device: it registers without its push token.
+    var tokenWithheld: Bool = false
     /// The server refused the secret we hold. The secret stays until a new one is in hand: it is
     /// never given twice.
     var secretRefused: Bool = false
@@ -62,6 +67,11 @@ extension PersistedState {
         rebindPending = true
     }
 
+    /// The server has this device as the person who uses it now.
+    var isRegisteredAsCurrentPerson: Bool {
+        !rebindPending && anonymousId != nil && registeredAnonymousId == anonymousId
+    }
+
     /// Field by field, so a missing key or a wrong type costs that field its default rather than
     /// the whole file. The synthesized decoder ignores property defaults and throws `keyNotFound`:
     /// 1.2.0–1.4.0 read a 1.1.0 file that way, failed, and minted a new installation and identity
@@ -88,6 +98,8 @@ extension PersistedState {
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
         registeredOnce = read(.registeredOnce) ?? false
         rebindPending = read(.rebindPending) ?? false
+        registeredAnonymousId = read(.registeredAnonymousId)
+        tokenWithheld = read(.tokenWithheld) ?? false
         secretRefused = read(.secretRefused) ?? false
         renewedAtMs = read(.renewedAtMs) ?? 0
         enablementStatus = read(.enablementStatus)

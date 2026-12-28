@@ -61,7 +61,8 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(backend.registrations.count, 2, "nothing else registers an opted-out device")
     }
 
-    func testOptedOutDeviceTheServerNeverSawIsNotRegisteredByALogout() async {
+    /// It needs the inbox, not push: the token stays on the phone and the opt-out goes out.
+    func testOptedOutDeviceTheServerNeverSawRegistersWithoutItsToken() async {
         let core = makeCore()
         core.optOut()
         core.setPushToken("aa", vendor: .apns)
@@ -69,7 +70,24 @@ final class LogoutTests: XCTestCase {
         engage(core, "m1")
         core.onForeground()
         await settle(core)
-        XCTAssertTrue(backend.registrations.isEmpty)
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
+        XCTAssertTrue(backend.registrations.allSatisfy { $0["deviceToken"] == nil })
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertTrue(core.diagnostics().optedOut)
+        let count = backend.registrations.count
+
+        core.setPushToken("bb", vendor: .apns)
+        core.setEnablementStatus(.authorized)
+        core.onForeground()
+        await settle(core)
+        XCTAssertEqual(backend.registrations.count, count, "a token changes nothing after an opt-out")
+
+        // Not even when the device has to come back as a new installation.
+        secrets.secret = nil
+        core.onForeground()
+        await settle(core)
+        XCTAssertNotNil(secrets.secret)
+        XCTAssertTrue(backend.registrations.allSatisfy { $0["deviceToken"] == nil })
     }
 
     /// 1.4.1: an opt-out, then a logout, forgot the registration and never sent the new one.
@@ -104,7 +122,9 @@ final class LogoutTests: XCTestCase {
         core.onForeground()
         await settle(core)
 
-        XCTAssertEqual(backend.registrations.count, 0)
+        XCTAssertEqual(backend.registrations.count, 1)
+        XCTAssertNil(backend.registrations.last?["deviceToken"], "a device 1.4.1 had registered would send it")
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
         XCTAssertTrue(core.diagnostics().optedOut)
     }
 

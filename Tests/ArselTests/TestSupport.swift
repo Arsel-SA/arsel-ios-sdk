@@ -49,8 +49,12 @@ final class FakeBackend: Transport {
     var secrets: [String: String] = [:]
     var isDown = false
     var givesSecrets = true
-    /// What it answers while the organization has push switched off.
+    /// Knows no registration at all, as with a client key it does not have.
     var refusesRegistration = false
+    /// The organization has push switched off: a push token gets the same bare 404.
+    var hasPushOff = false
+    /// Released before devices could register without a token.
+    var needsToken = false
     /// Refuses every device and forgets it, so the next registration brings a secret it refuses too.
     var refusesDevices = false
     var missingRoute: String?
@@ -78,8 +82,13 @@ final class FakeBackend: Transport {
             if refusesDevices { secrets[id] = nil }
             return answer(404, #"{"message":"Not Found"}"#, authenticated)
         }
-        if refusesRegistration, url.path.hasSuffix("/push/subscriptions") {
-            return answer(404, #"{"message":"Not Found"}"#, authenticated)
+        if url.path.hasSuffix("/push/subscriptions") {
+            if refusesRegistration || (hasPushOff && json["deviceToken"] != nil) {
+                return answer(404, #"{"message":"Not Found"}"#, authenticated)
+            }
+            if needsToken, json["deviceToken"] == nil {
+                return answer(400, #"{"message":"deviceToken is required for android and ios"}"#, authenticated)
+            }
         }
         requests.append((url.path, json))
         guard url.path.hasSuffix("/push/subscriptions") else { return answer(202, "{}", authenticated) }

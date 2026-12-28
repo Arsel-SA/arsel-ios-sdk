@@ -54,11 +54,11 @@ func classify(code: Int, authenticated: Bool) -> TransportResult {
 }
 
 /// Whether a refusal is about this device and not about the route. The backend answers a bare
-/// "Not Found" for the first and names the path ("Cannot POST …") for the second.
+/// "Not Found" or a code for the first, and names the path ("Cannot POST …") for the second.
 func isUnknownDevice(_ response: TransportResponse) -> Bool {
     guard response.code == 404, let body = response.body,
           let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
-    return json["message"] as? String == "Not Found"
+    return json["message"] as? String == "Not Found" || json["code"] as? String == "device_not_found"
 }
 
 /// RFC 7231 allows delta-seconds or an HTTP-date; servers in the wild send both.

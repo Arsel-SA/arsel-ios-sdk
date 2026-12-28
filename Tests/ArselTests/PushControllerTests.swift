@@ -104,11 +104,15 @@ final class PushControllerTests: XCTestCase {
         XCTAssertTrue(captured.isEmpty, "an opted-out device must not re-register")
     }
 
-    func testOptOutWithoutRegistrationHasNothingToRevoke() {
-        let controller = makeController()
-        controller.optOut()
-        XCTAssertTrue(captured.isEmpty)
-        XCTAssertTrue(store.current.optedOut, "still recorded locally")
+    func testOptOutBeforeAnyRegistrationRegistersWithoutTheTokenAndFollowsIt() {
+        store.mutate {
+            $0.pushToken = "t1"
+            $0.pushVendor = "apns"
+        }
+        makeController().optOut()
+        XCTAssertEqual(captured.map(\.kind), [.register, .unsubscribe])
+        for key in ["deviceToken", "vendor", "apnsEnvironment"] { XCTAssertNil(body(at: 0)[key], key) }
+        XCTAssertTrue(store.current.optedOut)
     }
 
     func testStateReportMatchesPushDeviceStateDto() {

@@ -77,23 +77,25 @@ enum PushBodies {
     /// - Parameter anonymousId: the device→contact binding. The backend resolves it
     ///   through the same identifier ladder the events API uses, so a subscription
     ///   registered before `identify()` still reaches the contact the events built.
+    /// - Parameter push: nil for a device without push, which registers for the inbox and in-app
+    ///   messages alone.
     static func register(
         installationId: String,
-        vendor: ArselPushVendor,
-        deviceToken: String,
+        push: (vendor: ArselPushVendor, token: String, apnsEnvironment: String)?,
         anonymousId: String,
-        apnsEnvironment: String,
         device: DeviceSnapshot
     ) -> [String: Any] {
         var body: [String: Any] = [
             "installationId": installationId,
             "platform": WirePlatform.ios,
-            "vendor": vendor.rawValue,
-            "deviceToken": deviceToken,
             "anonymousId": anonymousId,
         ]
-        // Which Apple host the token is addressable on; nothing in the token says.
-        body["apnsEnvironment"] = apnsEnvironment
+        if let push {
+            body["vendor"] = push.vendor.rawValue
+            body["deviceToken"] = push.token
+            // Which Apple host the token is addressable on; nothing in the token says.
+            body["apnsEnvironment"] = push.apnsEnvironment
+        }
         // Absent facts stay absent — never JSON null.
         if let status = device.enablementStatus { body["enablementStatus"] = status }
         if let value = device.appVersion { body["appVersion"] = value }
@@ -103,6 +105,11 @@ enum PushBodies {
         if let value = device.deviceTimezone { body["deviceTimezone"] = value }
         if let value = device.deviceLocale { body["deviceLocale"] = value }
         return body
+    }
+
+    /// The same registration for a server that does not take the push token.
+    static func withoutPush(_ registration: [String: Any]) -> [String: Any] {
+        registration.filter { !["vendor", "deviceToken", "apnsEnvironment"].contains($0.key) }
     }
 
     /// `PushDeviceStateDto`. `deviceModel`/`deviceManufacturer` are absent from the
