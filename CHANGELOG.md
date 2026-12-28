@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
+### Fixed
+
+- **One unreadable entry lost the whole list.** A queued request left by a newer SDK version emptied
+  the queue, and one malformed element in the in-app answer hid every message. Each now costs only
+  itself.
+
 ## [1.4.1] — 2026-12-13
 
 ### Fixed

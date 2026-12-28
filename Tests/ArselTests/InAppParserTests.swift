@@ -190,4 +190,10 @@ final class InAppParserTests: XCTestCase {
 
     /// A fixed instant, so nothing here depends on when the suite runs.
     private let nowMs: Int64 = 1_760_000_000_000
+
+    func testOneBadElementCostsOnlyItself() {
+        let good = #"{"campaignId":"c","messageId":"m","layout":"MODAL","content":{"headline":"h"}}"#
+        let data = Data(#"{"bundleVersion":"v","messages":[\#(good),null,"x"]}"#.utf8)
+        XCTAssertEqual(InAppParser.catalogue(from: data, nowMs: 0)?.messages.map(\.messageId), ["m"])
+    }
 }

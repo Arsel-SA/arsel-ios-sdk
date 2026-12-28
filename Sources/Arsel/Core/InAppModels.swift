@@ -187,8 +187,9 @@ enum InAppParser {
         // `message` and `timestamp` alongside the contract fields.
         guard let version = string(root["bundleVersion"]) else { return nil }
 
-        let raw = root["messages"] as? [[String: Any]] ?? []
-        let parsed = raw.compactMap { message(from: $0) }
+        // Element by element: casting the array as a whole loses every message over one bad one.
+        let raw = root["messages"] as? [Any] ?? []
+        let parsed = raw.compactMap { ($0 as? [String: Any]).flatMap(message(from:)) }
 
         let ttl = root["ttlSeconds"] as? Int ?? defaultTtlSeconds
         return InAppCatalogue(
