@@ -20,13 +20,25 @@ stays compatible with every released SDK version, so nobody has to update.
   ID across logins.
 - **An in-app message on screen closes when the person changes.** No dismissal is reported for it.
   *What to do:* nothing, unless you call `reset()` or `identify()` while a message you need is open.
-- **After a logout, in-app messages wait until the server confirms it.** Without a connection, or while push
-  is switched off for the organization, none show.
+- **After a logout, in-app messages wait until the server confirms it.** Without a connection none show.
   *What to do:* nothing, unless your app expects a message right after `reset()`. Do not rely on that.
 - **The installation ID can change,** when the device lost its device secret and registers again.
   *What to do:* read it from the SDK when you need it instead of storing it for good.
 - **A blank identifier counts as not given.** A blank `externalId` used to be stored.
   *What to do:* call `reset()` to log somebody out, not `identify()` with an empty ID.
+
+- **A device without a push token now registers,** and so does one whose user opted out before the first
+  registration. It gets the inbox and in-app messages, which need no push. The push token of a user who
+  opted out is not sent. A device with a token registers once more after the update.
+  *What to do:* nothing, unless in-app messages should not reach people without push.
+
+### Added
+
+- **Inbox:** saved message cards for a screen your app draws. `Arsel.inbox` has the list and the unread
+  count, `refresh()`, `markViewed`, `markRead`, `markClicked`, `delete` and a listener. It works offline and
+  without push, permission or login, and `reset()` empties it. See [docs/inbox.md](docs/inbox.md).
+- **Registration without a push token.** While the organization has push switched off, the device registers
+  without its token, and with it once push is on.
 
 ### Fixed
 

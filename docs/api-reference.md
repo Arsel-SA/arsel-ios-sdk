@@ -84,7 +84,27 @@ and new ones arrive only after the server has confirmed that registration.
 
 ## `optOut()`
 
-Durable per-device push revocation — server-side and non-resurrectable. Not logout.
+Durable per-device push revocation — server-side and non-resurrectable. Not logout. A device that was not
+registered yet registers without its push token, because the inbox needs no push.
+
+## `inbox`
+
+```swift
+static var inbox: ArselInbox { get }      // never nil; empty and inert before initialize()
+
+final class ArselInbox {
+    var snapshot: ArselInboxSnapshot { get }
+    @discardableResult func refresh() async -> Bool
+    func markViewed(_ cardId: String)
+    func markRead(_ cardId: String)
+    func markClicked(_ cardId: String, buttonId: String? = nil)
+    func delete(_ cardId: String)
+    @discardableResult func addListener(_ onInboxChanged: @escaping @MainActor (ArselInboxSnapshot) -> Void) -> ArselInboxListener
+    func removeListener(_ listener: ArselInboxListener)
+}
+```
+
+The saved message cards of whoever uses the phone. Works offline and without push. See [Inbox](inbox.md).
 
 ## `setPushToken(apns:)`
 
@@ -94,6 +114,9 @@ static func setPushToken(apns deviceToken: Data)   // the raw APNs device token
 
 Hands the SDK the push token; registration (or re-registration, if anything changed) follows
 automatically and survives process death. An unchanged device is never re-reported.
+
+Without a token the device registers all the same when the app comes to the foreground, for the
+[inbox](inbox.md) and in-app messages, and again once you pass a token in.
 
 ## `requestNotificationPermission(options:)`
 
@@ -147,6 +170,10 @@ static func flushNow() async                          // deliver everything queu
 | `ArselPushMessage` | a parsed inbound push (`messageId`, `title`, `body`, `imageUrl`, `deepLink`, `actions`, …) |
 | `ArselPushAction` | `actionId`, `label`, `deepLink` |
 | `ArselLogLevel` | `.verbose` … `.none` |
+| `ArselInboxSnapshot` | `cards`, `unreadCount`, `lastUpdatedAt` |
+| `ArselInboxCard` | `id`, `campaignId`, `type`, `title`, `body`, `imageUrl`, `buttons`, `data`, `category`, `isPinned`, `deliveredAt`, `expiresAt`, `isRead`, `isClicked` |
+| `ArselInboxButton` | `id`, `label`, `action` (`deep_link`, `url` or `none`), `value` |
+| `ArselInboxListener` | what `addListener` returns, for `removeListener` |
 
 `ArselNotificationExtension` product: `ArselNotificationExtensionHandler.didReceive(_:appGroupId:withContentHandler:)`
 — see [push-notifications.md](push-notifications.md#notification-service-extension).
@@ -169,6 +196,7 @@ follows each platform's idiom).
 | Push opt-in | `requestNotificationPermission(launcher)` | `promptForPush()` | `requestNotificationPermission()` |
 | Push token in | (SDK obtains via FCM) | (browser subscription) | `setPushToken(apns:)` |
 | Push opens / clicks | automatic (the SDK owns the tap) | automatic (service worker) | automatic (`automaticPushTracking`, on by default) |
+| Inbox | `Arsel.inbox` | not available | `Arsel.inbox` |
 | Force delivery | `flushNow()` | `flushNow()` | `flushNow()` |
 | Person-shaped id | `getAnonymousId()` | `getAnonymousId()` | `anonymousId` |
 | Support snapshot | `diagnostics()` | `diagnostics()` | `diagnostics()` |
@@ -213,6 +241,8 @@ For your security review. The SDK talks only to the `baseUrl` you configure.
 | `POST /api/v1/orgs/{clientKey}/push/subscriptions/state` | `X-Arsel-Device-Auth` |
 | `POST /api/v1/orgs/{clientKey}/push/subscriptions/unsubscribe` | `X-Arsel-Device-Auth` |
 | `POST /api/v1/orgs/{clientKey}/push/engagements` | `X-Arsel-Device-Auth` |
+| `GET /api/v1/orgs/{clientKey}/app-inbox/messages` | `X-Arsel-Device-Auth` + `X-Arsel-Anonymous-ID` |
+| `POST /api/v1/orgs/{clientKey}/app-inbox/actions` | `X-Arsel-Device-Auth` + `X-Arsel-Anonymous-ID` |
 
 Every request also carries `X-Arsel-SDK: ios/<version>`. This table describes what this SDK version
 sends; the authoritative contract is the Arsel API itself.

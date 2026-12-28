@@ -32,8 +32,9 @@ builds.
 
 ## Registration is not consent
 
-The SDK registers the device as soon as it has a token — before any permission prompt, and on
-devices where permission was denied. Registration creates the device row; **consent is the separate
+The SDK registers the device as soon as the app is open, and again with its push token once it has one —
+before any permission prompt, and on devices where permission was denied. While push is switched off for the
+organization the device registers without the token. Registration creates the device row; **consent is the separate
 five-state `enablementStatus` fact** (`AUTHORIZED` / `DENIED` / `NOT_DETERMINED` / `PROVISIONAL` /
 `UNAUTHORIZED`), polled and reported automatically at initialize, on each foreground, and after the
 permission prompt. A `DENIED` device still has its contact and its events.

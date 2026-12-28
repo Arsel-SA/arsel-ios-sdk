@@ -55,7 +55,7 @@ Arsel.reset()
 ```
 
 Rotates the anonymous id (the next person on this device does not inherit the history), forgets
-`externalId`/email/phone, closes session state, and re-registers the device under the new anonymous
+`externalId`/email/phone, closes session state, empties the [inbox](inbox.md), and re-registers the device under the new anonymous
 identity.
 
 `identify()` with an `externalId` other than the current one starts with the same steps, so an app
