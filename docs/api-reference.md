@@ -90,7 +90,7 @@ registered yet registers without its push token, because the inbox needs no push
 ## `inbox`
 
 ```swift
-static var inbox: ArselInbox { get }      // never nil; empty and inert before initialize()
+static let inbox: ArselInbox            // always the same object; empty before initialize()
 
 final class ArselInbox {
     var snapshot: ArselInboxSnapshot { get }

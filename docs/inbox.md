@@ -15,7 +15,7 @@ snapshot.lastUpdatedAt                   // nil until the first list arrives
 ```
 
 Keep the screen in step with a listener. It runs on the main thread, once when you add it and then on every
-change of the list or the count:
+change of a card. A refresh that brings nothing new does not call it, so it is safe to refresh from one:
 
 ```swift
 final class InboxModel: ObservableObject {
@@ -32,8 +32,9 @@ final class InboxModel: ObservableObject {
 }
 ```
 
-Add it after `Arsel.initialize()`: before that every inbox call does nothing. The SDK holds a listener until
-you remove it.
+`Arsel.inbox` is always the same object, so you can keep it and add listeners before `Arsel.initialize()`.
+Until then the list is empty and the other calls do nothing; a listener is first called after it. The SDK
+holds a listener until you remove it.
 
 ## Say what the user did
 
@@ -43,6 +44,10 @@ Arsel.inbox.markRead(card.id)                            // the user opened it
 Arsel.inbox.markClicked(card.id, buttonId: button.id)    // also marks it read
 Arsel.inbox.delete(card.id)
 ```
+
+Call `markViewed` when the user can see the card. In SwiftUI, `onAppear` is not enough: a plain `VStack` in a
+`ScrollView` calls it for every card at once, also for those below the screen, and they would all count as
+viewed. The sample app (`InboxSection.swift`) checks that the middle of the card is on the screen.
 
 Each shows in the snapshot at once and is sent in the background. A repeat does nothing.
 

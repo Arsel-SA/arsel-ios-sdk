@@ -28,8 +28,9 @@ stays compatible with every released SDK version, so nobody has to update.
   *What to do:* call `reset()` to log somebody out, not `identify()` with an empty ID.
 
 - **A device without a push token now registers,** and so does one whose user opted out before the first
-  registration. It gets the inbox and in-app messages, which need no push. The push token of a user who
-  opted out is not sent. A device with a token registers once more after the update.
+  registration. It gets the inbox and in-app messages, which need no push. Whoever opted out
+  before the first registration is registered without the push token. A device with a token registers once
+  more after the update.
   *What to do:* nothing, unless in-app messages should not reach people without push.
 
 ### Added
