@@ -306,6 +306,18 @@ final class DeviceRecoveryTests: XCTestCase {
         XCTAssertEqual(attempts["subscriptions"], before + 1)
     }
 
+    func testALogoutMadeOfflineReachesTheServerHoweverLate() async {
+        let core = await registeredCore()
+        backend.isDown = true
+        core.reset()
+        run(core)
+        nowMs += 8 * 24 * 60 * 60 * 1000
+        backend.isDown = false
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
+    }
+
     // MARK: Opt-out
 
     /// 1.4.1 dropped the secret and what it knew of the registration on a 404, and kept the opt-out.

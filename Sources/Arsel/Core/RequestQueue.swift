@@ -38,7 +38,7 @@ struct QueuedRequest: Codable {
     /// ENQUEUE time, never the event's own timestamp: the drain's age cap measures
     /// queue residence, and a backdated `session_end` would otherwise arrive
     /// pre-expired. (This exact conflation was a shipped bug in the Android SDK.)
-    let createdAtMs: Int64
+    var createdAtMs: Int64
     /// Written to `lastRegisteredFingerprint` only when the drain sees a confirmed
     /// 2xx — committing at enqueue would leave the SDK believing it had registered
     /// after a request that never reached the server.
@@ -81,9 +81,14 @@ final class RequestQueue {
     func snapshot() -> [QueuedRequest] { items }
 
     func enqueue(_ request: QueuedRequest) {
-        // The same registration again keeps the wait of the one the server refused.
+        // The same registration again keeps the wait of the one the server refused, and starts its seven
+        // days over: it must not run out while it is still wanted.
         if request.kind == .register, let fingerprint = request.commitFingerprint,
-           items.contains(where: { $0.kind == .register && $0.commitFingerprint == fingerprint }) { return }
+           let same = items.firstIndex(where: { $0.kind == .register && $0.commitFingerprint == fingerprint }) {
+            items[same].createdAtMs = request.createdAtMs
+            persist()
+            return
+        }
         if let key = request.dedupeKey {
             items.removeAll { $0.dedupeKey == key }
         }
