@@ -51,7 +51,8 @@ stays compatible with every released SDK version, so nobody has to update.
   store a secret, for example because of a wrong `keychainAccessGroup`, the device keeps its
   installation ID and the SDK logs an error.
 - **An opt-out made offline was lost when the next person opted out too.** The second one replaced it. Both
-  now go out, each for the person who made it.
+  now go out, each for the person who made it. If the server has already moved the device to the next
+  person, only the second one does.
 - **Events waited while the organization had push switched off.** The server then refuses the device's
   registration, and everything behind it in the queue stayed there until it was dropped after seven
   days. Events and an opt-out now go out regardless, at their usual pace. Only an opt-out made after a
