@@ -69,6 +69,28 @@ final class StateStoreUpgradeTests: XCTestCase {
             events.first?["anonymous_id"] as? String, "0b6f3f1e-3c1a-4f6e-9d42-7a1c5e2b9f01")
     }
 
+    /// 1.4.1 and earlier stored a blank `externalId`.
+    func testTheFirstLoginAfterAStoredBlankIdKeepsTheAnonymousHistory() async throws {
+        for blank in ["", "  "] {
+            let directory = tempDirectory()
+            try Data(#"{"installationId":"i","anonymousId":"before","externalId":"\#(blank)","installReported":true}"#.utf8)
+                .write(to: directory.appendingPathComponent("state.json"))
+            let transport = MockTransport()
+            let core = ArselCore(
+                config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test"),
+                directory: directory, transport: transport, secrets: InMemorySecretStore())
+            core.track("browsed")
+            await core.flushNow()
+            XCTAssertNil(transport.requests.last?.body["external_id"])
+            core.identify(externalId: "u-1")
+            await core.flushNow()
+
+            XCTAssertEqual(core.anonymousId, "before")
+            XCTAssertEqual(transport.requests.last?.body["external_id"] as? String, "u-1")
+            XCTAssertEqual(transport.requests.last?.body["anonymous_id"] as? String, "before")
+        }
+    }
+
     func testAMissingOrMistypedFieldCostsOnlyThatField() throws {
         let state = try storeReading(
             #"{"installationId":"keep-me","optedOut":"yes","sessionStartedAtMs":"soon","addedInAFutureRelease":1}"#

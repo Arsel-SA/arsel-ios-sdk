@@ -59,7 +59,11 @@ extension PersistedState {
         self.init()
         schemaVersion = read(.schemaVersion) ?? 1
         anonymousId = read(.anonymousId)
-        externalId = read(.externalId)
+        // 1.4.1 and earlier could store a blank one, and the first real login would then look like a
+        // change of person.
+        externalId = read(.externalId).flatMap { (id: String) in
+            id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : id
+        }
         email = read(.email)
         phoneNumber = read(.phoneNumber)
         installationId = read(.installationId)
