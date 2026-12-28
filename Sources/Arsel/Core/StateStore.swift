@@ -7,8 +7,8 @@ import Foundation
 /// Every SDK version must read the files every earlier one wrote: a new field gets a default in
 /// `init(from:)`, and a release that changes this struct adds its file to `StateStoreUpgradeTests`.
 struct PersistedState: Codable {
-    /// Files from 1.0.0–1.4.0 have no version and read as 1.
-    static let currentSchemaVersion = 2
+    /// Files from 1.0.0–1.4.0 have no version and read as 1. 1.4.1 wrote 2.
+    static let currentSchemaVersion = 3
 
     var schemaVersion: Int = PersistedState.currentSchemaVersion
     var anonymousId: String?
@@ -89,6 +89,8 @@ final class StateStore {
     private let fileURL: URL
     private var state: PersistedState
     private let log: ArselLog
+    /// The version of the file this launch found. Nil without one, as on a fresh install.
+    let loadedSchemaVersion: Int?
     /// Lets `anonymousId` be read without queueing behind a request on the core's serial queue.
     private let lock = NSRecursiveLock()
 
@@ -99,9 +101,11 @@ final class StateStore {
            var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
             // A migration keyed on the file's version belongs here, before the stamp: the next
             // save writes the current format.
+            self.loadedSchemaVersion = decoded.schemaVersion
             decoded.schemaVersion = PersistedState.currentSchemaVersion
             self.state = decoded
         } else {
+            self.loadedSchemaVersion = nil
             self.state = PersistedState()
         }
     }

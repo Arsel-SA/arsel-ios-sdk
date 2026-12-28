@@ -91,6 +91,23 @@ final class LogoutTests: XCTestCase {
         XCTAssertTrue(core.diagnostics().optedOut)
     }
 
+    /// The Keychain outlives the app. Nothing of this installation is registered, whatever secret is left.
+    func testAnOptOutAfterAReinstallIsNotTakenForWhat141Left() async {
+        secrets.secret = "of the app before"
+        var core = makeCore()
+        core.optOut()
+        await settle(core)
+        _ = StateStore(directory: directory, log: quietLog).installationIdOrCreate()
+
+        core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        core.onForeground()
+        await settle(core)
+
+        XCTAssertEqual(backend.registrations.count, 0)
+        XCTAssertTrue(core.diagnostics().optedOut)
+    }
+
     // MARK: Whose in-app messages
 
     func testAMessageOnScreenIsClosedWhenThePersonChanges() async {

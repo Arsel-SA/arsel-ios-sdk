@@ -64,9 +64,11 @@ final class ArselCore {
         #endif
         self.namedExternalId = store.current.externalId
         // 1.4.1 forgot the registration on a logout after an opt-out, and never sent the new one: the
-        // server still has this device as the last person's. A secret proves it was registered.
+        // server still has this device as the last person's. Only in a file 1.4.1 or older
+        // wrote: the Keychain outlives the app, so a secret alone does not say this installation is known.
         let saved = store.current
-        if !saved.isKnownToServer, saved.installationId != nil, self.secrets.read() != nil {
+        if let version = store.loadedSchemaVersion, version < 3, !saved.isKnownToServer,
+           saved.installationId != nil, self.secrets.read() != nil {
             store.mutate {
                 $0.registeredOnce = true
                 if $0.optedOut { $0.rebindPending = true }
