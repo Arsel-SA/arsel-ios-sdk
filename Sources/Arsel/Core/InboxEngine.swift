@@ -471,17 +471,23 @@ final class InboxEngine: @unchecked Sendable {
         let isCurrent = change(access.anonymousId) {
             let now = clock(), passed = now - $0.waitFromMs, isUnanswered = response.code == CODE_NO_RESPONSE
             // What is left of a wait an answer caused. An early try that fails never ends it sooner, and one
-            // without an answer does not change it.
+            // without an answer changes nothing.
             let left = !$0.isUnanswered && (0..<$0.waitMs).contains(passed) ? $0.waitMs - passed : 0
+            if isUnanswered, left > 0 {
+                waitMs = left
+                return
+            }
+            // Tries that got no answer say nothing about the server.
+            if $0.isUnanswered, !isUnanswered { $0.failures = 0 }
             let next = Self.waitMs(after: response, failures: $0.failures, refusals: $0.refusals)
-            waitMs = left > 0 && isUnanswered ? left : max(next, left)
+            waitMs = max(next, left)
             if response.code == 429 {
                 $0.refusals += 1
             } else {
                 $0.failures += 1
                 if left == 0 { $0.refusals = 0 }
             }
-            ($0.waitFromMs, $0.waitMs, $0.isUnanswered) = (now, waitMs, isUnanswered && left == 0)
+            ($0.waitFromMs, $0.waitMs, $0.isUnanswered) = (now, waitMs, isUnanswered)
         }
         if isCurrent { planRun(in: waitMs) }
         return false

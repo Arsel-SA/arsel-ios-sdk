@@ -773,6 +773,33 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.lists.count, calls + 1)
     }
 
+    func testTriesWithoutAnAnswerDoNotCountAsFailuresOfTheServer() {
+        for isInServerWait in [false, true] {
+            directory = tempDirectory()
+            let core = openedCore()
+            nowMs += 3_600_000
+            if isInServerWait {
+                inbox.answers = [(503, 60_000)]
+                core.onForeground()
+                run(core)
+            }
+            backend.isDown = true
+            for _ in 0..<8 {
+                if isInServerWait { refresh(core) } else { core.onForeground() }
+                run(core)
+            }
+            backend.isDown = false
+            nowMs += isInServerWait ? 60_000 : 0
+            inbox.answers = [(503, nil)]
+            core.onForeground()
+            run(core)
+            let calls = inbox.lists.count
+            // The first failure waits up to 7.5 seconds, the second twice that.
+            pass(isInServerWait ? 15_000 : 7_500, core)
+            XCTAssertEqual(inbox.lists.count, calls + 1, "in a server's wait: \(isInServerWait)")
+        }
+    }
+
     func testAMissingRouteWaitsAnHourAndCostsNeitherTheSecretNorTheActions() {
         let core = openedCore()
         let (installation, secret) = (core.diagnostics().installationId, secrets.secret)

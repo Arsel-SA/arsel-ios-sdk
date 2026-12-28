@@ -81,6 +81,9 @@ connection again: at once while the app is open. When the app goes to the backgr
 handed to iOS, which sends it later, also after it has ended the app. If the user swipes the app away, it
 goes out at the next start.
 
+While a busy server (HTTP 429) has asked the phone to wait, nothing is handed to iOS. It stays saved, and the
+SDK sends it once the wait is over and the app is open.
+
 ## Whose list it is
 
 The list belongs to this phone and its [anonymous ID](identity.md).
@@ -90,4 +93,5 @@ The list belongs to this phone and its [anonymous ID](identity.md).
   person starts with their own list once the server has confirmed the change.
 - Somebody who logs out and in again starts over: cards are unread again, and deleted ones are back.
 - What the user did right before a logout is tried once. It is lost when the phone is offline or the app is
-  closed before it has gone out.
+  closed before it has gone out. While the phone waits after an error from the server, it is not tried and is
+  lost too.
