@@ -7,25 +7,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
+### Breaking changes
+
+No public function changed, so existing code builds as it is. These change what a call does. The backend
+stays compatible with every released SDK version, so nobody has to update.
+
+- **`identify()` with a different `externalId` now does a `reset()` first,** which gives a new anonymous ID
+  and drops the stored email and phone number.
+  *What to do:* pass the email and phone number again if they still apply, and do not keep the anonymous
+  ID across logins.
+- **After a logout, in-app messages wait until the server confirms it.** Without a connection, or while push
+  is switched off for the organization, none show.
+  *What to do:* nothing, unless your app expects a message right after `reset()`. Do not rely on that.
+- **The installation ID can change,** when the device lost its device secret and registers again.
+  *What to do:* read it from the SDK when you need it instead of storing it for good.
+- **A blank identifier counts as not given.** A blank `externalId` used to be stored.
+  *What to do:* call `reset()` to log somebody out, not `identify()` with an empty ID.
+
 ### Fixed
 
 - **One unreadable entry lost the whole list.** A queued request left by a newer SDK version emptied
   the queue, and one malformed element in the in-app answer hid every message. Each now costs only
   itself.
 - **After a logout, the last person's in-app messages could still appear.** `reset()` now removes
-  them from the device, and new ones are fetched only once the server has confirmed the logout. A
-  logout without a connection therefore shows no in-app messages until the device is online again.
-  Events tracked meanwhile are kept and sent as usual.
-- **`identify()` with another `externalId` left the device on the previous person's contact.** It
-  now does what `reset()` does first, including a new anonymous ID. The first login of an anonymous
-  user still keeps the anonymous ID, so their history merges as before. A blank identifier counts as
-  not given, and so does a blank `externalId` stored by an earlier version.
+  them from the device. Events tracked until the server confirms are kept and sent as usual.
+- **`identify()` with another `externalId` left the device on the previous person's contact.** The
+  first login of an anonymous user still keeps the anonymous ID, so their history merges as before.
 - **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
   and the opt-out stays in force.
 - **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
   answers at once, and still returns the new ID right after `reset()`.
 - **A device that lost its device secret could never report again until a reinstall.** It now comes
-  back under a new installation ID with its push token, and an opt-out made meanwhile reaches the
+  back with its push token, and an opt-out made meanwhile reaches the
   server. A route the server does not have no longer costs the device its secret either. If the Keychain cannot
   store a secret, for example because of a wrong `keychainAccessGroup`, the device keeps its
   installation ID and the SDK logs an error.
