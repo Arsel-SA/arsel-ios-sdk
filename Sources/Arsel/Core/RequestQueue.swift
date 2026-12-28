@@ -43,6 +43,9 @@ struct QueuedRequest: Codable {
     /// 2xx — committing at enqueue would leave the SDK believing it had registered
     /// after a request that never reached the server.
     var commitFingerprint: String? = nil
+    /// Opt-outs only: the anonymous id of who asked. An opt-out changes the contact the server has this
+    /// device on. Nil when an earlier version queued it.
+    var person: String? = nil
 }
 
 /// Durable FIFO of pending requests: one JSON file, rewritten atomically on every

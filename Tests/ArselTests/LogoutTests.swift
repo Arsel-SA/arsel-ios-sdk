@@ -72,7 +72,38 @@ final class LogoutTests: XCTestCase {
         XCTAssertTrue(backend.registrations.isEmpty)
     }
 
+    /// 1.4.1: an opt-out, then a logout, forgot the registration and never sent the new one.
+    func testADeviceThat141LeftWithTheLastPersonMovesAfterTheUpgrade() async throws {
+        try Data(#"{"schemaVersion":2,"installationId":"i","anonymousId":"b","pushToken":"aa","pushVendor":"apns","optedOut":true,"installReported":true}"#.utf8)
+            .write(to: directory.appendingPathComponent("state.json"))
+        backend.secrets["i"] = "good"
+        secrets.secret = "good"
+        let core = makeCore()
+        core.onForeground()
+        await settle(core)
+        XCTAssertEqual(backend.registrations.map { $0["anonymousId"] as? String }, ["b"])
+
+        core.reset()
+        core.onForeground()
+        await settle(core)
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
+        XCTAssertGreaterThan(backend.catalogueFetches, 0)
+        XCTAssertTrue(core.diagnostics().optedOut)
+    }
+
     // MARK: Whose in-app messages
+
+    func testAMessageOnScreenIsClosedWhenThePersonChanges() async {
+        let core = await registeredCore()
+        var closed = 0
+        core.inApp.closeShown = { closed += 1 }
+        core.identify(externalId: "A")
+        XCTAssertEqual(closed, 0, "the first login is the same person")
+        core.identify(externalId: "B")
+        XCTAssertEqual(closed, 1)
+        core.reset()
+        XCTAssertEqual(closed, 2)
+    }
 
     private func watchShown(_ core: ArselCore) -> () -> [String] {
         var shown: [String] = []

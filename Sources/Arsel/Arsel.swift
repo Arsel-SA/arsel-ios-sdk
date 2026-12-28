@@ -190,6 +190,7 @@ private var inAppPresenter: InAppPresenter?
 private func attachInAppPresenter(_ core: ArselCore) {
     let presenter = InAppPresenter(core: core)
     inAppPresenter = presenter
+    core.inApp.closeShown = { presenter.closeForNextPerson() }
     core.setInAppPresenter { message in presenter.present(message) }
 }
 #else

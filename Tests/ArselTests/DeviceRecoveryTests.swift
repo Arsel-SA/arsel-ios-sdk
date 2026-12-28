@@ -178,13 +178,45 @@ final class DeviceRecoveryTests: XCTestCase {
 
         XCTAssertEqual(backend.sent("/events/send").last?["event"] as? String, "after")
         XCTAssertEqual(backend.sent("/events/send").last?["anonymous_id"] as? String, core.anonymousId)
-        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        // The server still has the device as the last person's, and the opt-out is the next one's.
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 0)
         XCTAssertEqual(backend.sent("/push/engagements").count, 0)
 
         backend.refusesRegistration = false
         await settle(core)
-        XCTAssertEqual(backend.sent("/push/engagements").count, 1)
+        XCTAssertEqual(deviceCalls().suffix(3), ["subscriptions", "engagements", "unsubscribe"])
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
         XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    private func deviceCalls() -> [String] {
+        backend.requests.map(\.path).filter { $0.contains("/push/") }.map { String($0.split(separator: "/").last!) }
+    }
+
+    func testAnOptOutMadeBeforeTheLogoutGoesOutWithoutTheRefusedRegistration() async {
+        let core = await registeredCore()
+        backend.isDown = true
+        core.optOut()
+        core.reset()
+        run(core)
+        backend.isDown = false
+        backend.refusesRegistration = true
+        await settle(core)
+        XCTAssertEqual(deviceCalls(), ["subscriptions", "unsubscribe"])
+    }
+
+    /// The newer registration goes to the end of the queue, behind the opt-out.
+    func testANewTokenDoesNotLetAnOptOutOvertakeTheLogout() async {
+        let core = await registeredCore()
+        backend.isDown = true
+        core.reset()
+        core.optOut()
+        core.setPushToken("bb", vendor: .apns)
+        run(core)
+        backend.isDown = false
+        await settle(core)
+        XCTAssertEqual(deviceCalls(), ["subscriptions", "subscriptions", "unsubscribe"])
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
     }
 
     func testEventTrackedAfterARefusedRegistrationGoesOutAtOnce() {

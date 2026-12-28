@@ -136,7 +136,8 @@ final class PushController {
             kind: .unsubscribe,
             body: json,
             dedupeKey: "unsubscribe",
-            createdAtMs: clock()))
+            createdAtMs: clock(),
+            person: store.anonymousIdOrCreate()))
     }
 
     /// One engagement signal. One engagement per notification tap: `opened` for the

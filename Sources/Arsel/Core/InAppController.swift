@@ -72,6 +72,10 @@ final class InAppController {
     /// Set once a display surface exists; absent on a headless host, where in-app stays inert.
     var present: ((InAppMessage) -> Void)?
 
+    /// Takes a message off the screen: it was for the last person, and the next one's answers would
+    /// count for them. Called from any thread.
+    var closeShown: (() -> Void)?
+
     /// Defers a catalogue fetch to a later turn of the core's queue.
     ///
     /// `refresh()` blocks on the network, and `onEvent` runs inline on the event path — calling it
@@ -105,8 +109,9 @@ final class InAppController {
     /// Any thread. Follow with `clearAudience()` on the serial queue.
     func announceChangeOfPerson() {
         announcedLock.lock()
-        defer { announcedLock.unlock() }
         announced += 1
+        announcedLock.unlock()
+        closeShown?()
     }
 
     /// Any thread. False once the person `audience` stood for has logged out.

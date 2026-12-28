@@ -63,6 +63,15 @@ final class ArselCore {
         self.secrets = secrets ?? FileSecretStore(directory: directory)
         #endif
         self.namedExternalId = store.current.externalId
+        // 1.4.1 forgot the registration on a logout after an opt-out, and never sent the new one: the
+        // server still has this device as the last person's. A secret proves it was registered.
+        let saved = store.current
+        if !saved.isKnownToServer, saved.installationId != nil, self.secrets.read() != nil {
+            store.mutate {
+                $0.registeredOnce = true
+                if $0.optedOut { $0.rebindPending = true }
+            }
+        }
         self.requestQueue = RequestQueue(directory: directory, log: log)
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.

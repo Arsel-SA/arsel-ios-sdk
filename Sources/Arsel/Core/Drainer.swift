@@ -74,8 +74,8 @@ final class Drainer {
         // in the Android SDK.
         var skipped = Set<String>()
         // The server answered a registration with 404, now or in a drain before this one: the
-        // organization has push switched off. Events name their person themselves and an opt-out is about
-        // the device, so both go on. The rest waits, or it would count for whoever the server still has
+        // organization has push switched off. Events name their person themselves and an opt-out has a rule
+        // of its own, so both go on. The rest waits, or it would count for whoever the server still has
         // this device as.
         var registrationRefused = false
 
@@ -101,6 +101,10 @@ final class Drainer {
                     skipped.formUnion(group.map(\.id))
                     continue
                 }
+                if isAheadOfItsPerson(group[0]) {
+                    skipped.insert(group[0].id)
+                    continue
+                }
                 if registrationRefused, group[0].kind != .event, group[0].kind != .unsubscribe {
                     skipped.formUnion(group.map(\.id))
                     continue
@@ -123,6 +127,14 @@ final class Drainer {
             }
         }
         return .drained
+    }
+
+    /// An opt-out made after a logout the server has not confirmed: sent now, it would unsubscribe the
+    /// person who left. One made before the logout is theirs, and goes.
+    private func isAheadOfItsPerson(_ request: QueuedRequest) -> Bool {
+        let state = store.current
+        return request.kind == .unsubscribe && state.rebindPending
+            && request.person != nil && request.person == state.anonymousId
     }
 
     /// The server refused the secrets of the last registrations too, so another one can wait. A logout

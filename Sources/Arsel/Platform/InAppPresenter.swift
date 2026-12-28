@@ -75,6 +75,11 @@ final class InAppPresenter {
         core?.recordInAppImpression(message, triggerEventName: message.triggerEventName)
     }
 
+    /// The person changed. No dismissal is reported: it would count for the next one.
+    func closeForNextPerson() {
+        DispatchQueue.main.async { [weak self] in self?.close(reportDismiss: false) }
+    }
+
     private func handle(_ button: InAppButton, for message: InAppMessage) {
         if button.action != InAppAction.dismiss {
             // Enqueued BEFORE any navigation: a deep link can background the app immediately, and
