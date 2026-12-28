@@ -80,7 +80,8 @@ final class ArselCore {
         }
         self.events = EventController(store: store, enqueue: enqueueRef, log: log, clock: clock)
         self.push = PushController(
-            store: store, enqueue: enqueueRef, log: log, clock: clock, deviceSnapshot: deviceSnapshot)
+            store: store, enqueue: enqueueRef, log: log, clock: clock, deviceSnapshot: deviceSnapshot,
+            isRegistrationQueued: { queueRef.snapshot().contains { $0.kind == .register } })
         self.sessions = SessionTracker(store: store, events: events, clock: clock)
         self.installs = InstallTracker(store: store, events: events)
 
@@ -135,11 +136,11 @@ final class ArselCore {
     }
 
     func identify(externalId: String? = nil, email: String? = nil, phoneNumber: String? = nil) {
-        personLock.lock()
         func given(_ value: String?) -> String? {
             value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? value : nil
         }
         let externalId = given(externalId)
+        personLock.lock()
         defer { personLock.unlock() }
         // Somebody else logs in without a logout in between: the same as a logout first, or this
         // device stays on the previous person's contact and keeps receiving their messages.

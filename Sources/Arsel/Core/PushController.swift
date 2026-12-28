@@ -8,6 +8,7 @@ final class PushController {
     private let log: ArselLog
     private let clock: () -> Int64
     private let deviceSnapshot: () -> DeviceSnapshot
+    private let isRegistrationQueued: () -> Bool
     /// The API keeps one engagement per message and type, so a repeat is dropped before it costs a
     /// request. Delegate wrappers forward every tap to the delegate they replaced, which reports it too.
     private var reportedEngagements: [String] = []
@@ -18,13 +19,15 @@ final class PushController {
         enqueue: @escaping (QueuedRequest) -> Void,
         log: ArselLog,
         clock: @escaping () -> Int64 = nowMillis,
-        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture
+        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
+        isRegistrationQueued: @escaping () -> Bool = { false }
     ) {
         self.store = store
         self.enqueue = enqueue
         self.log = log
         self.clock = clock
         self.deviceSnapshot = deviceSnapshot
+        self.isRegistrationQueued = isRegistrationQueued
     }
 
     func setToken(_ token: String, vendor: ArselPushVendor) {
@@ -118,7 +121,9 @@ final class PushController {
     /// which never touches push.
     func optOut() {
         store.mutate { $0.optedOut = true }
-        guard store.current.isKnownToServer else {
+        // A queued registration may have reached the server without us hearing back, so it is followed
+        // by the opt-out and not dropped.
+        guard store.current.isKnownToServer || isRegistrationQueued() else {
             log.i("push opt-out recorded locally — this device never completed a registration, nothing to revoke")
             return
         }

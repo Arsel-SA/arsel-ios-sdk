@@ -60,17 +60,21 @@ final class Drainer {
         // behind them) still goes out. Ordering yields to liveness here, exactly as
         // in the Android SDK.
         var skipped = Set<String>()
+        // The server answered a registration with 404: the organization has push switched off. Events
+        // name their person themselves and an opt-out is about the device, so both go on. The rest
+        // waits, or it would count for whoever the server still has this device as.
+        var registrationRefused = false
 
         for _ in 0..<Self.maxPasses {
             let pending = queue.snapshot()
             let now = clock()
-            let expired = pending.filter { DrainPolicy.isExpired(createdAtMs: $0.createdAtMs, nowMs: now) }
+            let expired = pending.filter { DrainPolicy.isExpired($0, nowMs: now) }
             if !expired.isEmpty {
                 log.w("dropping \(expired.count) queued request(s) older than 7 days, unsent")
                 queue.remove(ids: Set(expired.map(\.id)))
             }
             let live = pending.filter {
-                !DrainPolicy.isExpired(createdAtMs: $0.createdAtMs, nowMs: now) && !skipped.contains($0.id)
+                !DrainPolicy.isExpired($0, nowMs: now) && !skipped.contains($0.id)
             }
             if live.isEmpty {
                 return skipped.isEmpty ? .drained : .retryLater(retryAfterMs: nil)
@@ -80,6 +84,10 @@ final class Drainer {
             while index < live.count {
                 let group = nextGroup(live, from: index)
                 index += group.count
+                if registrationRefused, group[0].kind != .event, group[0].kind != .unsubscribe {
+                    skipped.formUnion(group.map(\.id))
+                    continue
+                }
                 switch send(group: group, context: context) {
                 case .sent:
                     continue
@@ -88,6 +96,9 @@ final class Drainer {
                     // in the next pass.
                     skipped.removeAll()
                 case .skip:
+                    skipped.formUnion(group.map(\.id))
+                case .refused:
+                    registrationRefused = true
                     skipped.formUnion(group.map(\.id))
                 case .stop(let retryAfterMs):
                     return .retryLater(retryAfterMs: retryAfterMs)
@@ -121,6 +132,8 @@ final class Drainer {
         case sentRegistration
         /// Left in the queue; the pass continues past it.
         case skip
+        /// A registration the server will not take for now. Left in the queue.
+        case refused
         /// Retryable failure — the whole drain stops so nothing overtakes it.
         case stop(retryAfterMs: Int64?)
     }
@@ -230,6 +243,7 @@ final class Drainer {
             }
             return .skip
         case .retryable:
+            if kind == .register, response.code == 404 { return .refused }
             return .stop(retryAfterMs: response.retryAfterMs)
         }
     }

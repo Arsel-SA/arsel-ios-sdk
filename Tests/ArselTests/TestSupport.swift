@@ -49,6 +49,8 @@ final class FakeBackend: Transport {
     var secrets: [String: String] = [:]
     var isDown = false
     var givesSecrets = true
+    /// What it answers while the organization has push switched off.
+    var refusesRegistration = false
     var missingRoute: String?
     /// Runs while a request is on the wire.
     var onRequest: ((String) -> Void)?
@@ -71,6 +73,9 @@ final class FakeBackend: Transport {
             return answer(404, #"{"message":"Cannot POST \#(url.path)"}"#, authenticated)
         }
         if authenticated, secrets[id] == nil || secrets[id] != headers["X-Arsel-Device-Auth"] {
+            return answer(404, #"{"message":"Not Found"}"#, authenticated)
+        }
+        if refusesRegistration, url.path.hasSuffix("/push/subscriptions") {
             return answer(404, #"{"message":"Not Found"}"#, authenticated)
         }
         requests.append((url.path, json))

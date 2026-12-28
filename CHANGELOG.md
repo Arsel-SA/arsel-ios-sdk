@@ -29,6 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
   server. A route the server does not have no longer costs the device its secret either. If the Keychain cannot
   store a secret, for example because of a wrong `keychainAccessGroup`, the device keeps its
   installation ID and the SDK logs an error.
+- **Events waited while the organization had push switched off.** The server then refuses the device's
+  registration, and everything behind it in the queue stayed there until it was dropped after seven
+  days. Events and an opt-out now go out regardless.
+- **An opt-out could be lost.** Made before the first registration had gone through, it was never sent
+  and the device was registered anyway; made offline, it was dropped after seven days. It is now sent
+  after the registration and stays queued until it is delivered.
 
 ## [1.4.1] — 2026-12-13
 

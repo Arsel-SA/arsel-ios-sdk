@@ -116,6 +116,11 @@ enum DrainPolicy {
     /// offline stretch, short enough that what does arrive is worth bucketing.
     static let maxAgeMs: Int64 = 7 * 24 * 60 * 60 * 1000
 
+    /// An opt-out never runs out of time: dropped, the device would go on receiving pushes.
+    static func isExpired(_ request: QueuedRequest, nowMs: Int64) -> Bool {
+        request.kind != .unsubscribe && isExpired(createdAtMs: request.createdAtMs, nowMs: nowMs)
+    }
+
     static func isExpired(createdAtMs: Int64, nowMs: Int64) -> Bool {
         nowMs - createdAtMs > maxAgeMs
     }

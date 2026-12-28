@@ -137,7 +137,52 @@ final class DeviceRecoveryTests: XCTestCase {
         XCTAssertEqual(secrets.secret, "secret-of-\(installationId(core))")
     }
 
+    func testRefusedRegistrationHoldsBackOnlyWhatDependsOnIt() async {
+        let core = await registeredCore()
+        backend.refusesRegistration = true
+        core.reset()
+        core.track("after")
+        engage(core, "m1")
+        core.optOut()
+        await settle(core)
+
+        XCTAssertEqual(backend.sent("/events/send").last?["event"] as? String, "after")
+        XCTAssertEqual(backend.sent("/events/send").last?["anonymous_id"] as? String, core.anonymousId)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertEqual(backend.sent("/push/engagements").count, 0)
+
+        backend.refusesRegistration = false
+        await settle(core)
+        XCTAssertEqual(backend.sent("/push/engagements").count, 1)
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
     // MARK: Opt-out
+
+    func testOptOutBeforeTheFirstRegistrationLandedWins() async {
+        let core = makeCore()
+        backend.isDown = true
+        core.setPushToken("aa", vendor: .apns)
+        await settle(core)
+        core.optOut()
+        backend.isDown = false
+        await settle(core)
+
+        let device = backend.requests.map(\.path).filter { $0.contains("/push/") }.map { $0.split(separator: "/").last! }
+        XCTAssertEqual(device, ["subscriptions", "unsubscribe"])
+        XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+    }
+
+    func testOptOutDoesNotRunOutOfTime() async {
+        let core = await registeredCore()
+        backend.isDown = true
+        core.optOut()
+        await settle(core)
+        backend.isDown = false
+        nowMs += 8 * 24 * 60 * 60 * 1000
+        await settle(core)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+    }
 
     func testOptOutReachesTheServerAfterALostSecret() async {
         let core = await registeredCore()
