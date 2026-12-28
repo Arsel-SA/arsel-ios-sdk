@@ -115,6 +115,8 @@ final class InboxEngine: @unchecked Sendable {
 
     // MARK: The list on this phone
 
+    var hasUnsent: Bool { locked { saved.actions.contains { !$0.isSent } } }
+
     func snapshot() -> ArselInboxSnapshot {
         locked {
             // The app has no use for "viewed", and a listener should not hear of it.
@@ -133,12 +135,12 @@ final class InboxEngine: @unchecked Sendable {
     /// The server's cards with what the user did to them since.
     private func shownCards() -> [ArselInboxCard] {
         locked {
-            let now = Date(timeIntervalSince1970: Double(clock() + saved.clockSkewMs) / 1000)
             let done = Dictionary(grouping: saved.actions, by: \.cardId).mapValues { Set($0.map(\.type)) }
+            let now = serverTime
             return cards.compactMap { card -> ArselInboxCard? in
                 let types = done[card.id] ?? []
                 if types.contains(ActionType.deleted.rawValue) { return nil }
-                if let expiresAt = card.expiresAt, expiresAt <= now { return nil }
+                if card.isExpired(at: now) { return nil }
                 var card = card
                 card.isClicked = card.isClicked || types.contains(ActionType.clicked.rawValue)
                 card.isRead = card.isRead || card.isClicked || types.contains(ActionType.read.rawValue)
@@ -146,6 +148,11 @@ final class InboxEngine: @unchecked Sendable {
                 return card
             }
         }
+    }
+
+    /// The server's time, as far as its last full answer tells.
+    private var serverTime: Date {
+        Date(timeIntervalSince1970: Double(clock() + locked { saved.clockSkewMs }) / 1000)
     }
 
     func act(_ type: ActionType, on cardId: String, buttonId: String? = nil) {
@@ -171,8 +178,8 @@ final class InboxEngine: @unchecked Sendable {
         }
     }
 
-    /// Somebody else uses the phone from now on. Follow with `sendLeftBehind()` before the device is
-    /// registered for them.
+    /// Somebody else uses the phone from now on. Follow with `leftBehindSender()` while the
+    /// device is still registered for the last one.
     func changeOwner(to owner: String) {
         locked {
             let unsent = saved.actions.filter { !$0.isSent }
@@ -238,7 +245,7 @@ final class InboxEngine: @unchecked Sendable {
                 // One may have removed another.
                 guard self.locked({ self.listeners.contains { $0 === listener } }) else { continue }
                 let now = self.snapshot()
-                guard listener.last != now else { continue }
+                guard !now.looksLike(listener.last) else { continue }
                 listener.last = now
                 MainActor.assumeIsolated { listener.onInboxChanged(now) }
             }
@@ -280,14 +287,18 @@ final class InboxEngine: @unchecked Sendable {
         run()
     }
 
-    /// While the server still has this device as the last person's: afterwards it does not know these cards.
-    func sendLeftBehind() {
+    /// What sends the last person's unsent actions, as that person. Ask for it before the change of person
+    /// is saved, and run it before the device is registered again: afterwards the server does not know these
+    /// cards.
+    func leftBehindSender() -> () -> Void {
         guard let left = locked({ () -> (owner: String, actions: [Action])? in
             defer { leftBehind = nil }
             return leftBehind
-        }), isWaitOver(), let access = access(), access.anonymousId == left.owner else { return }
-        for batch in Self.batches(left.actions) {
-            guard send(batch, access).result == .success else { return }
+        }), isWaitOver(), let access = access(), access.anonymousId == left.owner else { return {} }
+        return {
+            for batch in Self.batches(left.actions) {
+                guard self.send(batch, access).result == .success else { return }
+            }
         }
     }
 
@@ -313,9 +324,9 @@ final class InboxEngine: @unchecked Sendable {
 
     /// One timer at a time, unless a new one is due earlier.
     private func planRun(in waitMs: Int64) {
-        let at = clock() + waitMs
+        let now = clock(), at = now + waitMs
         let isNew: Bool = locked {
-            if let plannedAtMs, (clock()...at).contains(plannedAtMs) { return false }
+            if let plannedAtMs, plannedAtMs >= now, plannedAtMs <= at { return false }
             plannedAtMs = at
             return true
         }
@@ -401,7 +412,11 @@ final class InboxEngine: @unchecked Sendable {
         guard let url = URL(string: access.baseUrl + path) else { return false }
         var headers = Self.headers(access)
         let before = locked { saved }
-        if let version = before.version { headers[Wire.ifNoneMatchHeader] = "\"\(version)\"" }
+        // A 304 has no time in it, so a card that a wrong clock hides would stay hidden.
+        let now = serverTime
+        if let version = before.version, !locked({ cards.contains { $0.isExpired(at: now) } }) {
+            headers[Wire.ifNoneMatchHeader] = "\"\(version)\""
+        }
         // Only what the server had before it made this list can be in it.
         let sent = Set(before.actions.filter(\.isSent).map(\.id))
 
@@ -497,4 +512,8 @@ final class InboxEngine: @unchecked Sendable {
     private static let dayMs: Int64 = 24 * hourMs
     private static let defaultTtlMs: Int64 = 300_000
     private static let maxTtlSeconds: Double = 86_400
+}
+
+private extension ArselInboxCard {
+    func isExpired(at now: Date) -> Bool { expiresAt.map { $0 <= now } ?? false }
 }

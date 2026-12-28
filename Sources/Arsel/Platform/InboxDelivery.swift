@@ -26,7 +26,7 @@ extension Arsel {
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { [weak core] _ in
             guard let core else { return }
-            MainActor.assumeIsolated { uploader.handOver(from: core) }
+            uploader.handOver(from: core)
         }
         #endif
     }
@@ -56,9 +56,8 @@ private final class NetworkWatcher: @unchecked Sendable {
 ///
 /// Nobody waits for the answer: the actions stay on the phone as unsent and go out again at the next start,
 /// and the server counts each one once.
-private final class InboxUploader: @unchecked Sendable {
+private final class InboxUploader: Sendable {
     private let session: URLSession
-    @MainActor private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     init(timeout: TimeInterval) {
         let bundleId = Bundle.main.bundleIdentifier ?? "app"
@@ -72,39 +71,30 @@ private final class InboxUploader: @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
-    @MainActor func handOver(from core: ArselCore) {
-        // The queue may be busy with a request, and the app is suspended in a moment.
-        backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
-        }
-        core.unsentInboxRequests { [weak self] requests in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.upload(requests) }
-            }
-        }
-    }
-
-    @MainActor private func upload(_ requests: [InboxEngine.Request]) {
-        // The last hand-over is part of this one.
-        session.getAllTasks { [weak self, session] tasks in
-            tasks.forEach { $0.cancel() }
-            for (index, request) in requests.enumerated() {
-                // A background upload reads its body from a file, which the system keeps a hold on.
-                let file = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("arsel-inbox-\(index).json")
-                guard (try? request.body.write(to: file, options: .atomic)) != nil else { continue }
-                session.uploadTask(with: request.urlRequest, fromFile: file).resume()
-            }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.end() }
-            }
-        }
-    }
-
-    @MainActor private func end() {
-        guard backgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(backgroundTask)
-        backgroundTask = .invalid
+    func handOver(from core: ArselCore) {
+        core.handOverInboxActions(
+            begin: { onExpiry in
+                let id = MainActor.assumeIsolated {
+                    UIApplication.shared.beginBackgroundTask { onExpiry() }
+                }
+                return {
+                    MainActor.assumeIsolated { UIApplication.shared.endBackgroundTask(id) }
+                }
+            },
+            upload: { [session] requests, done in
+                // The last hand-over is part of this one.
+                session.getAllTasks { tasks in
+                    tasks.forEach { $0.cancel() }
+                    for (index, request) in requests.enumerated() {
+                        // A background upload reads its body from a file, which the system keeps a hold on.
+                        let file = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("arsel-inbox-\(index).json")
+                        guard (try? request.body.write(to: file, options: .atomic)) != nil else { continue }
+                        session.uploadTask(with: request.urlRequest, fromFile: file).resume()
+                    }
+                    DispatchQueue.main.async(execute: done)
+                }
+            })
     }
 }
 

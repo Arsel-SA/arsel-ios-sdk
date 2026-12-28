@@ -4,17 +4,32 @@ import Foundation
 ///
 /// Every call returns at once and works offline: the last list stays on the phone, and what the user did
 /// to a card is sent when there is a connection. Safe from any thread. Before `Arsel.initialize()` the inbox
-/// is empty and every call does nothing.
+/// is empty and calls do nothing, but a listener added then hears of the list once there is one.
 public final class ArselInbox: @unchecked Sendable {
-    private let engine: InboxEngine?
-    private let requestRefresh: (@escaping (Bool) -> Void) -> Void
+    private typealias Started = (engine: InboxEngine, refresh: (@escaping (Bool) -> Void) -> Void)
 
-    init(engine: InboxEngine?, refresh: @escaping (@escaping (Bool) -> Void) -> Void) {
-        self.engine = engine
-        self.requestRefresh = refresh
+    private let lock = NSLock()
+    private var started: Started?
+    private var earlyListeners: [ArselInboxListener] = []
+
+    init() {}
+
+    /// `Arsel.initialize()` was called.
+    func start(engine: InboxEngine, refresh: @escaping (@escaping (Bool) -> Void) -> Void) {
+        locked {
+            started = (engine, refresh)
+            earlyListeners.forEach(engine.addListener)
+            earlyListeners = []
+        }
     }
 
-    static let beforeInitialize = ArselInbox(engine: nil, refresh: { $0(false) })
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    private var engine: InboxEngine? { locked { started?.engine } }
 
     /// The list and the unread count as they are on this phone now. Never waits for the network.
     public var snapshot: ArselInboxSnapshot { engine?.snapshot() ?? .empty }
@@ -25,8 +40,9 @@ public final class ArselInbox: @unchecked Sendable {
     /// - Returns: false when there was no answer. The list on the phone stays as it was.
     @discardableResult
     public func refresh() async -> Bool {
-        await withCheckedContinuation { continuation in
-            requestRefresh { continuation.resume(returning: $0) }
+        guard let request = locked({ started?.refresh }) else { return false }
+        return await withCheckedContinuation { continuation in
+            request { continuation.resume(returning: $0) }
         }
     }
 
@@ -43,18 +59,25 @@ public final class ArselInbox: @unchecked Sendable {
     /// Removes the card from the list for good.
     public func delete(_ cardId: String) { engine?.act(.deleted, on: cardId) }
 
-    /// Runs on the main thread: once when it is added, then on every change of the list or the count, until
-    /// `removeListener(_:)`.
+    /// Runs on the main thread: once when it is added, then when a card changes and when the first list has
+    /// loaded, until `removeListener(_:)`. A refresh that brings nothing new is not a change.
     @discardableResult
     public func addListener(
         _ onInboxChanged: @escaping @MainActor (ArselInboxSnapshot) -> Void
     ) -> ArselInboxListener {
         let listener = ArselInboxListener(onInboxChanged)
-        engine?.addListener(listener)
+        locked {
+            if let started { started.engine.addListener(listener) } else { earlyListeners.append(listener) }
+        }
         return listener
     }
 
-    public func removeListener(_ listener: ArselInboxListener) { engine?.removeListener(listener) }
+    public func removeListener(_ listener: ArselInboxListener) {
+        locked {
+            earlyListeners.removeAll { $0 === listener }
+            started?.engine.removeListener(listener)
+        }
+    }
 }
 
 /// What `addListener` returns, to remove the listener with.
@@ -75,6 +98,11 @@ public struct ArselInboxSnapshot: Sendable, Equatable {
     public let unreadCount: Int
     /// Nil until the first list arrives, which tells "empty" from "not loaded yet".
     public let lastUpdatedAt: Date?
+
+    /// The time of the last refresh alone is no change.
+    func looksLike(_ other: ArselInboxSnapshot?) -> Bool {
+        cards == other?.cards && (lastUpdatedAt == nil) == (other?.lastUpdatedAt == nil)
+    }
 
     static let empty = ArselInboxSnapshot(cards: [], unreadCount: 0, lastUpdatedAt: nil)
 }

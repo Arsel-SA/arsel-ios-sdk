@@ -67,6 +67,18 @@ final class InboxTests: XCTestCase {
         return answer.isCurrent
     }
 
+    /// What the system gets when the app goes to the background now.
+    private func handOver(_ core: ArselCore) -> [InboxEngine.Request] {
+        var handedOver: [InboxEngine.Request] = []
+        core.handOverInboxActions(begin: { _ in {} }, upload: { requests, done in
+            handedOver = requests
+            done()
+        })
+        run(core)
+        runMain()
+        return handedOver
+    }
+
     private func openedCore() -> ArselCore {
         let core = makeCore()
         core.onForeground()
@@ -152,6 +164,25 @@ final class InboxTests: XCTestCase {
         nowMs += 61_000
         XCTAssertEqual(core.inbox.snapshot.cards, [])
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 0)
+    }
+
+    func testAPhoneWhoseClockWasPutRightShowsItsCardsAgain() {
+        inbox.campaigns = ["c1"]
+        let serverMs = nowMs
+        inbox.serverTimeMs = serverMs
+        inbox.extra["c1"] = ["expiresAt": InAppParser.isoTimestamp(serverMs + 86_400_000)]
+        nowMs = serverMs - 3 * 86_400_000
+        let core = openedCore()
+        XCTAssertEqual(campaigns(core), ["c1"])
+
+        nowMs = serverMs + 300_000
+        inbox.serverTimeMs = nowMs
+        XCTAssertEqual(campaigns(core), [], "three days late by the old difference")
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(campaigns(core), ["c1"])
+        refresh(core)
+        XCTAssertNotNil(inbox.lists.last?.headers["If-None-Match"])
     }
 
     // MARK: Actions
@@ -284,9 +315,7 @@ final class InboxTests: XCTestCase {
     func testAnActionWhoseAnswerWasLostIsCountedOnce() {
         let core = openedCore()
         core.inbox.markRead(id("c1", core))
-        var handedOver: [InboxEngine.Request] = []
-        core.unsentInboxRequests { handedOver = $0 }
-        run(core)
+        let handedOver = handOver(core)
         // The system sent it, and the app never hears of that.
         for request in handedOver {
             _ = backend.post(url: request.url, body: request.body, headers: request.headers, authenticated: true)
@@ -302,16 +331,59 @@ final class InboxTests: XCTestCase {
         backend.isDown = true
         core.inbox.markRead(id("c1", core))
         pass(500, core)
-        var requests: [InboxEngine.Request] = []
-        core.unsentInboxRequests { requests = $0 }
-        run(core)
+        let requests = handOver(core)
         XCTAssertEqual(requests.map(\.url.path), ["/api/v1/orgs/pub_test/app-inbox/actions"])
         XCTAssertEqual(requests.first?.headers["X-Arsel-Device-Auth"], secrets.secret)
 
         core.reset()
-        core.unsentInboxRequests { requests = $0 }
-        run(core)
-        XCTAssertEqual(requests.count, 0)
+        XCTAssertEqual(handOver(core).count, 0)
+    }
+
+    func testEveryHandOverGivesBackItsOwnTimeOnce() {
+        let core = openedCore()
+        var began = 0, ended: [Int] = [], expire: [() -> Void] = [], done: [() -> Void] = []
+        func handOver() {
+            core.handOverInboxActions(
+                begin: { onExpiry in
+                    began += 1
+                    expire.append(onExpiry)
+                    return { [id = began] in ended.append(id) }
+                },
+                upload: { _, isDone in done.append(isDone) })
+        }
+        func settle() {
+            run(core)
+            runMain()
+        }
+        handOver()
+        settle()
+        XCTAssertEqual(began, 0, "nothing is unsent")
+
+        core.inbox.markRead(id("c1", core))
+        handOver()
+        settle()
+        handOver()
+        settle()
+        XCTAssertEqual([began, done.count], [2, 2])
+        done[0]()
+        XCTAssertEqual(ended, [1], "the second is not done yet")
+        expire[1]()
+        XCTAssertEqual(ended, [1, 2])
+        done[1]()
+        expire[0]()
+        XCTAssertEqual(ended, [1, 2])
+
+        // Sent by the app itself before its turn came.
+        handOver()
+        refresh(core)
+        settle()
+        core.inbox.markRead(id("c2", core))
+        handOver()
+        core.reset()
+        settle()
+        XCTAssertEqual(began, 4)
+        done.dropFirst(2).forEach { $0() }
+        XCTAssertEqual(ended.sorted(), [1, 2, 3, 4])
     }
 
     func testFlushNowSendsActionsToo() async {
@@ -398,6 +470,43 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(calls.filter { ["actions", "subscriptions", "messages"].contains($0) },
                        ["actions", "subscriptions", "messages"])
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 2)
+    }
+
+    func testAChangeOfPersonIsSavedBeforeTheUnsentActionsGoOut() throws {
+        let changes: [(next: String?, make: (ArselCore) -> Void)] = [
+            (nil, { $0.reset() }), ("B", { $0.identify(externalId: "B") }),
+        ]
+        for change in changes {
+            directory = tempDirectory()
+            let core = openedCore()
+            core.identify(externalId: "A")
+            run(core)
+            core.inbox.markRead(id("c1", core))
+            let isSending = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+            backend.onRequest = { [backend] path in
+                guard path.hasSuffix("/actions") else { return }
+                backend.onRequest = nil
+                isSending.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            let before = core.anonymousId
+            change.make(core)
+            XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+            // What an app killed at this moment leaves behind.
+            let left = tempDirectory().appendingPathComponent("left")
+            try FileManager.default.copyItem(at: directory, to: left)
+            release.signal()
+            run(core)
+            XCTAssertEqual(inbox.actionHeaders.last?["X-Arsel-Anonymous-ID"], before, "sent as who made them")
+
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: left.appendingPathComponent("next-person.json").path), "the state itself was saved")
+            let state = StateStore(directory: left, log: quietLog).current
+            XCTAssertEqual(state.anonymousId, core.anonymousId)
+            XCTAssertEqual(state.externalId, change.next)
+            directory = left
+            XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+        }
     }
 
     func testNothingIsAskedBeforeTheServerHasHeardOfTheLogout() {
@@ -503,7 +612,7 @@ final class InboxTests: XCTestCase {
             flushed.fulfill()
         }
         wait(for: [flushed], timeout: 5)
-        core.unsentInboxRequests { XCTAssertEqual($0.count, 0) }
+        XCTAssertEqual(handOver(core).count, 0)
         core.reset()
         run(core)
         XCTAssertEqual(inbox.lists.count, 2)
@@ -562,6 +671,25 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(wait(400, nil, 0), 3_600_000)
     }
 
+    func testAClockThatMovesBetweenTwoReadsDoesNoHarm() throws {
+        var now: Int64 = 1_000_000, step: Int64 = 0
+        let transport = MockTransport()
+        transport.responses = [MockTransport.status(503)]
+        let engine = InboxEngine(
+            directory: directory, owner: "a", transport: transport,
+            access: {
+                .init(
+                    baseUrl: "https://api.example.test", clientKey: "pub_test", installationId: "i", secret: "s",
+                    anonymousId: "a", externalId: nil)
+            },
+            log: quietLog, clock: { defer { now += step }; return now }, wakeUp: { _, _ in }, onMain: { _ in })
+        XCTAssertFalse(engine.run())
+        let saved = try JSONSerialization.jsonObject(with: Data(savedFile.utf8)) as! [String: Any]
+        let end = (saved["waitFromMs"] as! NSNumber).int64Value + (saved["waitMs"] as! NSNumber).int64Value
+        (now, step) = (end - 1, 1)
+        XCTAssertFalse(engine.run())
+    }
+
     // MARK: The device
 
     func testADeviceTheServerLostComesBackByItself() {
@@ -592,10 +720,40 @@ final class InboxTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(calls, 60)
         backend.refusesDevices = false
+        inbox.campaigns = ["c3"]
         pass(3_600_000, core)
         core.onForeground()
         run(core)
-        XCTAssertEqual(campaigns(core), ["c1", "c2"])
+        XCTAssertEqual(campaigns(core), ["c3"])
+    }
+
+    /// The server keeps the device but not its secret, and the second call of the repair gets no answer.
+    func testARepairThatFailedHalfwayIsTriedAgain() {
+        for repairs in [{ $0.onForeground() }, { _ = self.refresh($0) }] as [(ArselCore) -> Void] {
+            directory = tempDirectory()
+            secrets.secret = nil
+            inbox.campaigns = ["c1"]
+            let core = openedCore()
+            backend.secrets[core.diagnostics().installationId!] = "another"
+            var registrations = 0
+            backend.onRequest = { [backend] path in
+                guard path.hasSuffix("/push/subscriptions") else { return }
+                registrations += 1
+                if registrations == 2 { backend.isDown = true }
+            }
+            nowMs += 300_000
+            core.onForeground()
+            run(core)
+            XCTAssertEqual(registrations, 2)
+
+            backend.onRequest = nil
+            backend.isDown = false
+            inbox.campaigns = ["c9"]
+            nowMs += 3_600_000
+            repairs(core)
+            run(core)
+            XCTAssertEqual(campaigns(core), ["c9"])
+        }
     }
 
     func testTheInboxWorksWithPushOffAndAfterAnOptOut() {
@@ -684,6 +842,47 @@ final class InboxTests: XCTestCase {
         run(core)
         runMain()
         XCTAssertEqual(recorder.seen.count, 3)
+    }
+
+    func testAListenerDoesNotHearOfARefreshThatChangesNothing() {
+        inbox.campaigns = []
+        let core = makeCore()
+        let recorder = Recorder()
+        core.inbox.addListener { recorder.seen.append($0) }
+        runMain()
+        core.onForeground()
+        run(core)
+        runMain()
+        XCTAssertEqual(recorder.seen.map { $0.lastUpdatedAt == nil }, [true, false], "the first list, though empty")
+
+        inbox.campaigns = ["c1"]
+        for (category, count) in [("news", 3), ("news", 3), ("offers", 4)] {
+            inbox.extra["c1"] = ["category": category]
+            nowMs += 1_000
+            refresh(core)
+            runMain()
+            XCTAssertEqual(recorder.seen.count, count)
+            XCTAssertEqual(recorder.seen.last?.cards.first?.category, category)
+        }
+    }
+
+    func testAnInboxAndListenersTakenBeforeInitializeComeAlive() {
+        _ = openedCore()
+        let kept = ArselInbox(), heard = Recorder(), removed = Recorder()
+        kept.addListener { heard.seen.append($0) }
+        kept.removeListener(kept.addListener { removed.seen.append($0) })
+        XCTAssertEqual(kept.snapshot, .empty)
+
+        let core = ArselCore(
+            config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test", logLevel: .none),
+            directory: directory, inbox: kept, transport: backend, secrets: secrets, clock: { self.nowMs },
+            onMain: { self.onMain.append($0) })
+        XCTAssertTrue(core.inbox === kept)
+        runMain()
+        XCTAssertEqual(kept.snapshot.cards.count, 2)
+        XCTAssertEqual(heard.seen.map(\.unreadCount), [2])
+        XCTAssertEqual(removed.seen.count, 0)
+        XCTAssertTrue(Arsel.inbox === Arsel.inbox)
     }
 
     func testListenersRunOnTheMainThread() {

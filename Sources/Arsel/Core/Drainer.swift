@@ -170,7 +170,7 @@ final class Drainer {
     }
 
     /// The server has this device as the current person, and it can prove who it is.
-    private var isReady: Bool { store.current.isRegisteredAsCurrentPerson && !needsNewSecret }
+    var isReady: Bool { store.current.isRegisteredAsCurrentPerson && !needsNewSecret }
 
     /// The inbox, which has no request in this queue, was told that the server does not know this device.
     func deviceNotFound() { registerAgain(refused: []) }

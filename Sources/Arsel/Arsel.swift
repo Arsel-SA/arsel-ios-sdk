@@ -33,7 +33,7 @@ public enum Arsel {
             return
         }
         configError = nil
-        let instance = ArselCore(config: config, directory: ArselCore.defaultDirectory())
+        let instance = ArselCore(config: config, directory: ArselCore.defaultDirectory(), inbox: inbox)
         core = instance
         instance.reportInstall()
         attachInAppPresenter(instance)
@@ -101,9 +101,9 @@ public enum Arsel {
 
     // MARK: Inbox
 
-    /// The saved message cards of whoever uses this phone. Never nil: before `initialize()` it is empty and
-    /// every call does nothing.
-    public static var inbox: ArselInbox { core?.inbox ?? .beforeInitialize }
+    /// The saved message cards of whoever uses this phone. Always the same object: before `initialize()` it
+    /// is empty, and it comes alive with it.
+    public static let inbox = ArselInbox()
 
     // MARK: Push tokens
 

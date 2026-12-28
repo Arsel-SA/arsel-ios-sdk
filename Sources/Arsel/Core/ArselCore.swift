@@ -23,7 +23,8 @@ final class ArselCore {
     let push: PushController
     let inApp: InAppController
     private let inboxEngine: InboxEngine
-    private(set) var inbox = ArselInbox.beforeInitialize
+    let inbox: ArselInbox
+    private let onMain: (@escaping () -> Void) -> Void
     private let refreshLock = NSLock()
     private var refreshCalls: [(Bool) -> Void] = []
 
@@ -42,6 +43,7 @@ final class ArselCore {
     init(
         config: ArselConfig,
         directory: URL,
+        inbox: ArselInbox = ArselInbox(),
         transport: Transport? = nil,
         secrets: SecretStore? = nil,
         clock: @escaping () -> Int64 = nowMillis,
@@ -55,6 +57,8 @@ final class ArselCore {
         self.log = log
         self.clock = clock
         self.wakeUp = wakeUp
+        self.onMain = onMain
+        self.inbox = inbox
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
@@ -146,7 +150,7 @@ final class ArselCore {
             clock: clock,
             wakeUp: { waitMs, work in wakeUp(serialRef, waitMs, work) },
             onMain: onMain)
-        self.inbox = ArselInbox(engine: inboxEngine, refresh: { [weak self] done in
+        inbox.start(engine: inboxEngine, refresh: { [weak self] done in
             guard let self else { return done(false) }
             self.refreshInbox(done)
         })
@@ -225,7 +229,7 @@ final class ArselCore {
                 self.log.w("identify() needs at least one of externalId, email or phoneNumber")
                 return
             }
-            if let newAnonymousId { self.forgetPerson(newAnonymousId: newAnonymousId) }
+            let sendLeftBehind = newAnonymousId.map { self.forgetPerson(newAnonymousId: $0) }
             // An app may identify the same person at every start; only a login is worth a new list.
             if let externalId, externalId != self.store.current.externalId { self.inboxEngine.markStale() }
             self.store.mutate { state in
@@ -233,6 +237,7 @@ final class ArselCore {
                 if let email { state.email = email }
                 if let phone { state.phoneNumber = phone }
             }
+            sendLeftBehind?()
             // Sent immediately rather than on the next track(): the merge is what
             // the caller asked for.
             self.events.trackReserved(EventBodies.identify)
@@ -251,7 +256,7 @@ final class ArselCore {
         let newAnonymousId = nextPerson(externalId: nil)
         namedExternalId = nil
         serial.async {
-            self.forgetPerson(newAnonymousId: newAnonymousId)
+            self.forgetPerson(newAnonymousId: newAnonymousId)()
             self.log.i("identity reset")
         }
     }
@@ -266,11 +271,14 @@ final class ArselCore {
         return id
     }
 
-    private func forgetPerson(newAnonymousId: String) {
-        inboxEngine.sendLeftBehind()
+    /// Returns what sends the last person's unsent inbox actions. It waits for the network, so it is for
+    /// after the change is saved, and before the queue registers the device for the next person.
+    private func forgetPerson(newAnonymousId: String) -> () -> Void {
+        let sendLeftBehind = inboxEngine.leftBehindSender()
         store.mutate { $0.forgetPerson(newAnonymousId: newAnonymousId) }
         inApp.clearAudience()
         push.registerIfNeeded()
+        return sendLeftBehind
     }
 
     func optOut() {
@@ -305,9 +313,9 @@ final class ArselCore {
             // covers a foreground that did NOT open a new session — inside the 30-minute gap the
             // catalogue can still have gone stale.
             self.sessions.onForeground()
-            // A device the server does not have as this person, or a secret that is gone: neither may
+            // A device the server does not have as this person, or a secret that is gone or refused: none may
             // wait for the host to hand over a token, which it may never get.
-            if !self.store.current.isRegisteredAsCurrentPerson || self.secrets.read() == nil {
+            if !self.drainer.isReady {
                 self.push.registerIfNeeded(force: true, repairing: true)
             }
             self.inApp.refresh()
@@ -337,7 +345,7 @@ final class ArselCore {
             let calls = self.refreshCalls
             self.refreshCalls = []
             self.refreshLock.unlock()
-            if !self.store.current.isRegisteredAsCurrentPerson || self.secrets.read() == nil {
+            if !self.drainer.isReady {
                 self.push.registerIfNeeded(force: true, repairing: true)
                 self.drainOnce(force: false)
             }
@@ -353,9 +361,34 @@ final class ArselCore {
         }
     }
 
-    /// What the system should send while the app is closed.
-    func unsentInboxRequests(_ handle: @escaping ([InboxEngine.Request]) -> Void) {
-        serial.async { handle(self.inboxEngine.unsentRequests()) }
+    /// Main thread. The app goes to the background: gives what is unsent to the system.
+    ///
+    /// - Parameter begin: asks for time in the background. Takes what to do when that runs out, and returns
+    ///   what gives it back. Each hand-over has its own, because the next can start before this one is done.
+    func handOverInboxActions(
+        begin: (_ onExpiry: @escaping () -> Void) -> () -> Void,
+        upload: @escaping (_ requests: [InboxEngine.Request], _ done: @escaping () -> Void) -> Void
+    ) {
+        guard inboxEngine.hasUnsent else { return }
+        let time = BackgroundTime()
+        time.giveBack = begin { time.end() }
+        // The queue may be busy with a request, and the app is suspended in a moment.
+        serial.async {
+            let requests = self.inboxEngine.unsentRequests()
+            self.onMain {
+                if requests.isEmpty { time.end() } else { upload(requests) { time.end() } }
+            }
+        }
+    }
+
+    /// Main thread only. Ends once, on whatever comes first: done or out of time.
+    private final class BackgroundTime {
+        var giveBack: (() -> Void)?
+
+        func end() {
+            giveBack?()
+            giveBack = nil
+        }
     }
 
     /// Attach the display surface.
