@@ -40,6 +40,9 @@ stays compatible with every released SDK version, so nobody has to update.
 - **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
   and the opt-out stays in force. A device that 1.4.1 left with the last person this way moves on the
   first start after the update.
+- **A logout or login was lost when the app ended while a slow request was running.** The next start still
+  had the last person signed in, or nobody. `reset()` and the `externalId` given to `identify()` are now on
+  disk when the call returns.
 - **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
   answers at once, and still returns the new ID right after `reset()`.
 - **A device that lost its device secret could never report again until a reinstall.** It now comes

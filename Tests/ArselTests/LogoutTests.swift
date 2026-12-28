@@ -215,6 +215,114 @@ final class LogoutTests: XCTestCase {
         XCTAssertTrue(core.inApp.isCurrent(core.inApp.audience))
     }
 
+    /// Calls `change` while a request hangs, and returns the app as it starts again after it was killed then.
+    private func startAfterAKill(duringAnEventBefore change: (ArselCore) -> Void) async throws -> ArselCore {
+        let core = await registeredCore()
+        core.identify(externalId: "A", email: "a@example.test")
+        core.onForeground()
+        await settle(core)
+        let onTheWire = expectation(description: "request")
+        let release = DispatchSemaphore(value: 0)
+        backend.onRequest = { [weak backend] _ in
+            backend?.onRequest = nil
+            onTheWire.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        core.track("slow")
+        await fulfillment(of: [onTheWire], timeout: 5)
+        change(core)
+        let left = tempDirectory().appendingPathComponent("left")
+        try FileManager.default.copyItem(at: directory, to: left)
+        release.signal()
+        await settle(core)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent("next-person.json").path),
+            "of no more use once the state has it")
+        directory = left
+        return makeCore()
+    }
+
+    private func lastEvent(_ name: String) -> [String: Any]? {
+        backend.sent("/events/send").flatMap { $0["events"] as? [[String: Any]] ?? [$0] }
+            .last { $0["event"] as? String == name }
+    }
+
+    func testALogoutOutlivesAKillWhileARequestIsOnTheWire() async throws {
+        var loggedOutId: String?
+        let next = try await startAfterAKill {
+            $0.reset()
+            loggedOutId = $0.anonymousId
+        }
+        XCTAssertEqual(next.anonymousId, loggedOutId)
+        XCTAssertFalse(next.diagnostics().hasAssertedIdentity)
+        XCTAssertNil(InAppStore(directory: directory, log: quietLog).current.catalogueBody)
+
+        next.track("later")
+        next.onForeground()
+        await settle(next)
+        XCTAssertNotNil(lastEvent("later"))
+        XCTAssertNil(lastEvent("later")?["external_id"])
+        XCTAssertEqual(lastEvent("later")?["anonymous_id"] as? String, loggedOutId)
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, loggedOutId, "the device moves too")
+        // It was noted once and is not applied again.
+        next.identify(externalId: "C")
+        await settle(next)
+        XCTAssertTrue(makeCore().diagnostics().hasAssertedIdentity)
+    }
+
+    func testAnotherLoginOutlivesAKillWhileARequestIsOnTheWire() async throws {
+        let changes: [(ArselCore) -> Void] = [
+            { $0.identify(externalId: "B") },
+            { $0.reset(); $0.identify(externalId: "B") },
+        ]
+        for change in changes {
+            startOver()
+            var id: String?
+            let next = try await startAfterAKill { change($0); id = $0.anonymousId }
+            next.track("later")
+            await settle(next)
+            XCTAssertEqual(lastEvent("later")?["external_id"] as? String, "B")
+            XCTAssertNil(lastEvent("later")?["email"], "that was the last person's")
+            XCTAssertEqual(lastEvent("later")?["anonymous_id"] as? String, id)
+        }
+    }
+
+    /// The state has the logout already, or there was none: the login is the only thing left to lose.
+    func testALoginOutlivesAKillWhileARequestIsOnTheWire() async throws {
+        for isAfterLogout in [true, false] {
+            startOver()
+            let core = await registeredCore()
+            let firstId = core.anonymousId
+            let onTheWire = expectation(description: "request")
+            let release = DispatchSemaphore(value: 0)
+            backend.onRequest = { [weak backend] path in
+                guard path.hasSuffix(isAfterLogout ? "/push/subscriptions" : "/events/send") else { return }
+                backend?.onRequest = nil
+                onTheWire.fulfill()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            if isAfterLogout { core.reset() } else { core.track("slow") }
+            await fulfillment(of: [onTheWire], timeout: 5)
+            let id = core.anonymousId
+            XCTAssertEqual(id == firstId, !isAfterLogout)
+            core.identify(externalId: "B")
+            let left = tempDirectory().appendingPathComponent("left")
+            try FileManager.default.copyItem(at: directory, to: left)
+            release.signal()
+            await settle(core)
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent("next-person.json").path))
+
+            directory = left
+            let next = makeCore()
+            XCTAssertEqual(next.anonymousId, id, "a login keeps the anonymous history")
+            next.track("later")
+            await settle(next)
+            XCTAssertEqual(lastEvent("later")?["external_id"] as? String, "B")
+            XCTAssertEqual(lastEvent("later")?["anonymous_id"] as? String, id)
+        }
+    }
+
     func testReadingTheAnonymousIdDoesNotWaitForTheNetwork() async {
         let core = await registeredCore()
         let onTheWire = expectation(description: "request")

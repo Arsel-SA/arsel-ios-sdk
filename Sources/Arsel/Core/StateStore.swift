@@ -47,6 +47,21 @@ struct PersistedState: Codable {
 extension PersistedState {
     var isKnownToServer: Bool { registeredOnce || lastRegisteredFingerprint != nil }
 
+    /// Everything about the person who used this device so far.
+    mutating func forgetPerson(newAnonymousId: String) {
+        externalId = nil
+        email = nil
+        phoneNumber = nil
+        sessionStartedAtMs = 0
+        backgroundedAtMs = 0
+        anonymousId = newAnonymousId
+        // The registration carried the old anonymousId; invalidate so the
+        // next one re-sends the new binding.
+        registeredOnce = isKnownToServer
+        lastRegisteredFingerprint = nil
+        rebindPending = true
+    }
+
     /// Field by field, so a missing key or a wrong type costs that field its default rather than
     /// the whole file. The synthesized decoder ignores property defaults and throws `keyNotFound`:
     /// 1.2.0–1.4.0 read a 1.1.0 file that way, failed, and minted a new installation and identity
@@ -85,8 +100,17 @@ extension PersistedState {
     }
 }
 
+/// Who uses the device after a logout or a login, noted by that call itself. The state waits for the
+/// serial queue, where a request can hold it up for seconds, and the app may be gone by then.
+struct NextPerson: Codable, Equatable {
+    var anonymousId: String
+    var externalId: String?
+}
+
 final class StateStore {
     private let fileURL: URL
+    private let nextPersonURL: URL
+    private var nextPerson: NextPerson?
     private var state: PersistedState
     private let log: ArselLog
     /// The version of the file this launch found. Nil without one, as on a fresh install.
@@ -96,6 +120,7 @@ final class StateStore {
 
     init(directory: URL, log: ArselLog) {
         self.fileURL = directory.appendingPathComponent("state.json")
+        self.nextPersonURL = directory.appendingPathComponent("next-person.json")
         self.log = log
         if let data = try? Data(contentsOf: fileURL),
            var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
@@ -108,6 +133,36 @@ final class StateStore {
             self.loadedSchemaVersion = nil
             self.state = PersistedState()
         }
+        // The app ended before the last change of person reached the state.
+        if let data = try? Data(contentsOf: nextPersonURL),
+           let next = try? JSONDecoder().decode(NextPerson.self, from: data) {
+            nextPerson = next
+            mutate {
+                if $0.anonymousId != next.anonymousId { $0.forgetPerson(newAnonymousId: next.anonymousId) }
+                $0.externalId = next.externalId
+            }
+        }
+    }
+
+    /// Any thread. On disk when it returns; the running SDK goes on with the state until that is changed too.
+    func note(_ next: NextPerson) {
+        lock.lock()
+        defer { lock.unlock() }
+        nextPerson = next
+        do {
+            try JSONEncoder().encode(next).write(to: nextPersonURL, options: .atomic)
+        } catch {
+            log.e("could not persist the change of person: \(error)")
+        }
+    }
+
+    /// Somebody logs in and keeps the anonymous ID: the one of a change that still waits to reach the state, or
+    /// the current one.
+    func noteLogin(_ externalId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard nextPerson != nil || state.externalId != externalId else { return }
+        note(NextPerson(anonymousId: nextPerson?.anonymousId ?? anonymousIdOrCreate(), externalId: externalId))
     }
 
     var current: PersistedState {
@@ -147,6 +202,11 @@ final class StateStore {
             try data.write(to: fileURL, options: .atomic)
         } catch {
             log.e("could not persist SDK state: \(error)")
+            return
+        }
+        if let next = nextPerson, next.anonymousId == state.anonymousId, next.externalId == state.externalId {
+            nextPerson = nil
+            try? FileManager.default.removeItem(at: nextPersonURL)
         }
     }
 }

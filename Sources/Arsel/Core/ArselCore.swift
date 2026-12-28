@@ -104,8 +104,12 @@ final class ArselCore {
         let storeRef = store
         let clientKey = config.clientKey
         let baseUrl = config.baseUrl
+        let inAppStore = InAppStore(directory: directory, log: log)
+        // Nothing is fetched before the server has heard of a logout, so these are the last person's: the
+        // app ended before they were removed.
+        if store.current.rebindPending { inAppStore.mutate { $0.catalogueBody = nil } }
         self.inApp = InAppController(
-            store: InAppStore(directory: directory, log: log),
+            store: inAppStore,
             transport: http,
             secrets: self.secrets,
             enqueue: enqueueRef,
@@ -162,7 +166,11 @@ final class ArselCore {
         // device stays on the previous person's contact and keeps receiving their messages.
         var newAnonymousId: String?
         if let externalId {
-            if let namedExternalId, namedExternalId != externalId { newAnonymousId = nextPerson() }
+            if let namedExternalId, namedExternalId != externalId {
+                newAnonymousId = nextPerson(externalId: externalId)
+            } else {
+                store.noteLogin(externalId)
+            }
             namedExternalId = externalId
         }
         serial.async {
@@ -202,7 +210,7 @@ final class ArselCore {
     func reset() {
         personLock.lock()
         defer { personLock.unlock() }
-        let newAnonymousId = nextPerson()
+        let newAnonymousId = nextPerson(externalId: nil)
         namedExternalId = nil
         serial.async {
             self.forgetPerson(newAnonymousId: newAnonymousId)
@@ -211,27 +219,16 @@ final class ArselCore {
     }
 
     /// Holding `personLock`, and followed by `forgetPerson` on the serial queue.
-    private func nextPerson() -> String {
+    private func nextPerson(externalId: String?) -> String {
         let id = UUID().uuidString.lowercased()
         namedAnonymousId = id
+        store.note(NextPerson(anonymousId: id, externalId: externalId))
         inApp.announceChangeOfPerson()
         return id
     }
 
     private func forgetPerson(newAnonymousId: String) {
-        store.mutate { state in
-            state.externalId = nil
-            state.email = nil
-            state.phoneNumber = nil
-            state.sessionStartedAtMs = 0
-            state.backgroundedAtMs = 0
-            state.anonymousId = newAnonymousId
-            // The registration carried the old anonymousId; invalidate so the
-            // next one re-sends the new binding.
-            state.registeredOnce = state.isKnownToServer
-            state.lastRegisteredFingerprint = nil
-            state.rebindPending = true
-        }
+        store.mutate { $0.forgetPerson(newAnonymousId: newAnonymousId) }
         inApp.clearAudience()
         push.registerIfNeeded()
     }
