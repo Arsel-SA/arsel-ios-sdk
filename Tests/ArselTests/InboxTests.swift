@@ -413,6 +413,28 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.lists.count, calls, "the same person again is no reason to ask")
     }
 
+    func testAFirstLoginKeepsTheListWhenTheAppEndsBeforeItIsSaved() throws {
+        let core = openedCore()
+        let isSending = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        backend.onRequest = { [backend] _ in
+            backend.onRequest = nil
+            isSending.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        core.track("slow")
+        XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+        core.identify(externalId: "A")
+        let left = tempDirectory().appendingPathComponent("left")
+        try FileManager.default.copyItem(at: directory, to: left)
+        release.signal()
+        run(core)
+
+        directory = left
+        let next = makeCore()
+        XCTAssertEqual(campaigns(next), ["c1", "c2"])
+        XCTAssertTrue(next.diagnostics().hasAssertedIdentity)
+    }
+
     func testLogoutAndAnotherPersonEmptyTheListAtOnceEvenOffline() {
         for change in [{ $0.reset() }, { $0.identify(externalId: "B") }] as [(ArselCore) -> Void] {
             directory = tempDirectory()
