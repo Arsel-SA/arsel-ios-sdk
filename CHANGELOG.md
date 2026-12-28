@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 - **One unreadable entry lost the whole list.** A queued request left by a newer SDK version emptied
   the queue, and one malformed element in the in-app answer hid every message. Each now costs only
   itself.
+- **After a logout, the last person's in-app messages could still appear.** `reset()` now removes
+  them from the device, and new ones are fetched only once the server has confirmed the logout. A
+  logout without a connection therefore shows no in-app messages until the device is online again.
+  Events tracked meanwhile are kept and sent as usual.
+- **`identify()` with another `externalId` left the device on the previous person's contact.** It
+  now does what `reset()` does first, including a new anonymous ID. The first login of an anonymous
+  user still keeps the anonymous ID, so their history merges as before. A blank identifier counts as
+  not given.
+- **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
+  and the opt-out stays in force.
+- **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
+  answers at once, and still returns the new ID right after `reset()`.
 
 ## [1.4.1] — 2026-12-13
 

@@ -63,6 +63,12 @@ final class InAppController {
     private var suppressed = false
     private var fetching = false
 
+    /// Counts the people who used this phone: `audience` as the serial queue has it, `announced` as
+    /// soon as somebody logs out, which a request on that queue can be seconds ahead of.
+    private(set) var audience = 0
+    private var announced = 0
+    private let announcedLock = NSLock()
+
     /// Set once a display surface exists; absent on a headless host, where in-app stays inert.
     var present: ((InAppMessage) -> Void)?
 
@@ -94,6 +100,28 @@ final class InAppController {
         self.catalogue = InAppParser.catalogue(
             from: store.current.catalogueBody?.data(using: .utf8),
             nowMs: clock())
+    }
+
+    /// Any thread. Follow with `clearAudience()` on the serial queue.
+    func announceChangeOfPerson() {
+        announcedLock.lock()
+        defer { announcedLock.unlock() }
+        announced += 1
+    }
+
+    /// Any thread. False once the person `audience` stood for has logged out.
+    func isCurrent(_ audience: Int) -> Bool {
+        announcedLock.lock()
+        defer { announcedLock.unlock() }
+        return audience == announced
+    }
+
+    /// Local only, so nothing of the last person waits for a network. Fetches run on the same serial
+    /// queue, so none can land after this.
+    func clearAudience() {
+        audience += 1
+        catalogue = nil
+        store.mutate { $0.catalogueBody = nil }
     }
 
     func setSuppressed(_ value: Bool) {
@@ -170,8 +198,7 @@ final class InAppController {
         }
         guard response.result == .success,
               let parsed = InAppParser.catalogue(from: response.body, nowMs: clock()) else {
-            // `reauth` deliberately does not clear the device secret: a bare 404 here also means an
-            // unknown client key or an unprovisioned org, and the secret is minted exactly once.
+            // A bare 404 here also means an unknown client key or an unprovisioned org.
             return
         }
 
@@ -187,6 +214,7 @@ final class InAppController {
     /// A trigger fired. Never throws — it sits on the caller's event path, and an in-app failure
     /// must not take an analytics event down with it.
     func observe(type: String, eventName: String?, properties: [String: String]) {
+        guard isCurrent(audience) else { return }
         guard let chosen = pick(nowMs: clock(), type: type, eventName: eventName, properties: properties) else {
             return
         }

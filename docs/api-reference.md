@@ -72,13 +72,15 @@ static func identify(externalId: String? = nil, email: String? = nil, phoneNumbe
 
 Client-asserted identity; persists and rides every later event; emits `arsel.identify` now. At
 least one argument required. Shape-validated (E.164 / email-ish) — invalid values are rejected with
-a logged error, never stored. A *different* `externalId` drops stored email/phone. Triggers
+a logged error, never stored. A *different* `externalId` is a change of person: it does what
+[`reset()`](#reset) does first, so the anonymous id rotates and stored email/phone are dropped. Triggers
 re-registration so the device's contact binding follows. See [Identity](identity.md).
 
 ## `reset()`
 
 Logout. Rotates the anonymous id, forgets identifiers, re-registers under the new anonymous
-identity. **Never touches push opt-out.**
+identity. **Never touches push opt-out.** In-app messages of the previous person are removed at once,
+and new ones arrive only after the server has confirmed that registration.
 
 ## `optOut()`
 

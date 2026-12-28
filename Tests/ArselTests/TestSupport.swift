@@ -42,6 +42,63 @@ final class MockTransport: Transport {
     }
 }
 
+/// Answers as the backend does: a secret only with the registration that creates an installation, a
+/// bare 404 for a device it refuses, a 404 that names the path for a route it does not have, and
+/// in-app messages of whoever the device was last registered for.
+final class FakeBackend: Transport {
+    var secrets: [String: String] = [:]
+    var isDown = false
+    var givesSecrets = true
+    var missingRoute: String?
+    /// Runs while a request is on the wire.
+    var onRequest: ((String) -> Void)?
+    private(set) var requests: [(path: String, body: [String: Any])] = []
+    private(set) var catalogueFetches = 0
+    private var contact = ""
+
+    var registrations: [[String: Any]] { sent("/push/subscriptions") }
+
+    func sent(_ route: String) -> [[String: Any]] {
+        requests.filter { $0.path.hasSuffix(route) }.map(\.body)
+    }
+
+    func post(url: URL, body: Data, headers: [String: String], authenticated: Bool) -> TransportResponse {
+        onRequest?(url.path)
+        if isDown { return answer(CODE_NO_RESPONSE, "", authenticated) }
+        let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        let id = json["installationId"] as? String ?? ""
+        if let missingRoute, url.path.hasSuffix(missingRoute) {
+            return answer(404, #"{"message":"Cannot POST \#(url.path)"}"#, authenticated)
+        }
+        if authenticated, secrets[id] == nil || secrets[id] != headers["X-Arsel-Device-Auth"] {
+            return answer(404, #"{"message":"Not Found"}"#, authenticated)
+        }
+        requests.append((url.path, json))
+        guard url.path.hasSuffix("/push/subscriptions") else { return answer(202, "{}", authenticated) }
+        contact = json["anonymousId"] as? String ?? ""
+        if secrets[id] != nil || !givesSecrets { return answer(200, #"{"status":"ACTIVE"}"#, authenticated) }
+        secrets[id] = "secret-of-\(id)"
+        return answer(201, #"{"status":"ACTIVE","deviceSecret":"secret-of-\#(id)"}"#, authenticated)
+    }
+
+    func get(url: URL, headers: [String: String], authenticated: Bool) -> TransportResponse {
+        onRequest?(url.path)
+        if isDown { return answer(CODE_NO_RESPONSE, "", authenticated) }
+        catalogueFetches += 1
+        return answer(200, FakeBackend.catalogue("for-\(contact)"), authenticated)
+    }
+
+    static func catalogue(_ id: String) -> String {
+        #"{"bundleVersion":"v","ttlSeconds":900,"messages":[{"campaignId":"c","messageId":"\#(id)","layout":"MODAL","trigger":{"type":"CUSTOM_EVENT","eventName":"show"},"displayRules":{"minSecondsBetween":0},"content":{"headline":"h"}}]}"#
+    }
+
+    private func answer(_ code: Int, _ body: String, _ authenticated: Bool) -> TransportResponse {
+        TransportResponse(
+            result: code == CODE_NO_RESPONSE ? .retryable : classify(code: code, authenticated: authenticated),
+            code: code, body: Data(body.utf8), retryAfterMs: nil)
+    }
+}
+
 final class InMemorySecretStore: SecretStore {
     var secret: String?
     func read() -> String? { secret }

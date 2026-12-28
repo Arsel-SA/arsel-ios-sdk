@@ -23,6 +23,12 @@ final class ArselCore {
     let push: PushController
     let inApp: InAppController
 
+    /// The person as the host last named them. Set by the call itself, not on the serial queue, where
+    /// a request can hold a logout up for seconds.
+    private let personLock = NSLock()
+    private var namedExternalId: String?
+    private var namedAnonymousId: String?
+
     private var drainScheduled = false
     private var consecutiveFailures = 0
     private var retryNotBeforeMs: Int64 = 0
@@ -51,6 +57,7 @@ final class ArselCore {
         #else
         self.secrets = secrets ?? FileSecretStore(directory: directory)
         #endif
+        self.namedExternalId = store.current.externalId
         self.requestQueue = RequestQueue(directory: directory, log: log)
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.
@@ -86,7 +93,10 @@ final class ArselCore {
             secrets: self.secrets,
             enqueue: enqueueRef,
             context: {
-                guard let installationId = storeRef.current.installationId else { return nil }
+                let state = storeRef.current
+                // The server still answers with the last person's messages until it has heard of the
+                // logout. The registration that tells it refreshes once it is confirmed.
+                guard let installationId = state.installationId, !state.rebindPending else { return nil }
                 return (clientKey: clientKey, baseUrl: baseUrl, installationId: installationId)
             },
             log: log,
@@ -107,6 +117,7 @@ final class ArselCore {
             // Called from inside a drain, already on the serial queue.
             self?.push.registerIfNeeded(force: true)
         }
+        drainer.onRebound = { [weak self] in self?.inApp.scheduleRefresh?() }
         mirrorExtensionContext()
     }
 
@@ -123,9 +134,22 @@ final class ArselCore {
     }
 
     func identify(externalId: String? = nil, email: String? = nil, phoneNumber: String? = nil) {
+        personLock.lock()
+        func given(_ value: String?) -> String? {
+            value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? value : nil
+        }
+        let externalId = given(externalId)
+        defer { personLock.unlock() }
+        // Somebody else logs in without a logout in between: the same as a logout first, or this
+        // device stays on the previous person's contact and keeps receiving their messages.
+        var newAnonymousId: String?
+        if let externalId {
+            if let namedExternalId, namedExternalId != externalId { newAnonymousId = nextPerson() }
+            namedExternalId = externalId
+        }
         serial.async {
-            var email = email
-            var phone = phoneNumber
+            var email = given(email)
+            var phone = given(phoneNumber)
             // Rejected here rather than stored: one malformed identifier would ride
             // every subsequent event, 400 each one, and silently drop them all.
             if let value = email, !Identifiers.isValidEmail(value) {
@@ -140,16 +164,9 @@ final class ArselCore {
                 self.log.w("identify() needs at least one of externalId, email or phoneNumber")
                 return
             }
+            if let newAnonymousId { self.forgetPerson(newAnonymousId: newAnonymousId) }
             self.store.mutate { state in
-                if let externalId {
-                    // A different externalId is a different person: the stored email
-                    // and phone belonged to the previous identity.
-                    if let previous = state.externalId, previous != externalId {
-                        state.email = nil
-                        state.phoneNumber = nil
-                    }
-                    state.externalId = externalId
-                }
+                if let externalId { state.externalId = externalId }
                 if let email { state.email = email }
                 if let phone { state.phoneNumber = phone }
             }
@@ -165,21 +182,40 @@ final class ArselCore {
     /// Deliberately does NOT touch the push opt-out — that is `optOut()`, and
     /// calling it here would permanently kill push on a shared device.
     func reset() {
+        personLock.lock()
+        defer { personLock.unlock() }
+        let newAnonymousId = nextPerson()
+        namedExternalId = nil
         serial.async {
-            self.store.mutate { state in
-                state.externalId = nil
-                state.email = nil
-                state.phoneNumber = nil
-                state.sessionStartedAtMs = 0
-                state.backgroundedAtMs = 0
-                state.anonymousId = UUID().uuidString.lowercased()
-                // The registration carried the old anonymousId; invalidate so the
-                // next one re-sends the new binding.
-                state.lastRegisteredFingerprint = nil
-            }
-            self.push.registerIfNeeded()
+            self.forgetPerson(newAnonymousId: newAnonymousId)
             self.log.i("identity reset")
         }
+    }
+
+    /// Holding `personLock`, and followed by `forgetPerson` on the serial queue.
+    private func nextPerson() -> String {
+        let id = UUID().uuidString.lowercased()
+        namedAnonymousId = id
+        inApp.announceChangeOfPerson()
+        return id
+    }
+
+    private func forgetPerson(newAnonymousId: String) {
+        store.mutate { state in
+            state.externalId = nil
+            state.email = nil
+            state.phoneNumber = nil
+            state.sessionStartedAtMs = 0
+            state.backgroundedAtMs = 0
+            state.anonymousId = newAnonymousId
+            // The registration carried the old anonymousId; invalidate so the
+            // next one re-sends the new binding.
+            state.registeredOnce = state.isKnownToServer
+            state.lastRegisteredFingerprint = nil
+            state.rebindPending = true
+        }
+        inApp.clearAudience()
+        push.registerIfNeeded()
     }
 
     func optOut() {
@@ -214,6 +250,8 @@ final class ArselCore {
             // covers a foreground that did NOT open a new session — inside the 30-minute gap the
             // catalogue can still have gone stale.
             self.sessions.onForeground()
+            // A logout the server has not confirmed must not wait for the host to hand over a token.
+            if self.store.current.rebindPending { self.push.registerIfNeeded(force: true) }
             self.inApp.refresh()
             self.scheduleDrainLocked()
         }
@@ -264,7 +302,9 @@ final class ArselCore {
     }
 
     var anonymousId: String {
-        serial.sync { store.anonymousIdOrCreate() }
+        personLock.lock()
+        defer { personLock.unlock() }
+        return namedAnonymousId ?? store.anonymousIdOrCreate()
     }
 
     func diagnostics() -> ArselDiagnostics {

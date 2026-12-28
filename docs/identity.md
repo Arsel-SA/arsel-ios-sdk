@@ -58,6 +58,9 @@ Rotates the anonymous id (the next person on this device does not inherit the hi
 `externalId`/email/phone, closes session state, and re-registers the device under the new anonymous
 identity.
 
+`identify()` with an `externalId` other than the current one starts with the same steps, so an app
+that skips the logout does not leave the device with the previous person.
+
 **`reset()` never touches push.** The backend's opt-out is durable and non-resurrectable, so a
 logout that called it would permanently kill push on a shared device for everyone after.
 

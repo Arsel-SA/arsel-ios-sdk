@@ -28,13 +28,19 @@ final class InAppPresenter {
     /// rather than an actor annotation because `MainActor.assumeIsolated` needs iOS 17 and this
     /// package ships to 15.
     func present(_ message: InAppMessage) {
+        guard let audience = core?.inApp.audience else { return }
         let delay = max(0, message.delaySeconds)
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay)) { [weak self] in
-            self?.show(message)
+            self?.show(message, audience: audience)
         }
     }
 
-    private func show(_ message: InAppMessage) {
+    private func show(_ message: InAppMessage, audience: Int) {
+        // Chosen for somebody who logged out during the delay.
+        guard core?.inApp.isCurrent(audience) == true else {
+            core?.releaseInAppSlot()
+            return
+        }
         // Already showing something, or the app left the foreground during the delay window.
         // Abandoned silently: no beacon and no counter, because a message nobody saw is not an
         // impression and recording one corrupts every rate in the channel.

@@ -31,6 +31,8 @@ final class Drainer {
     /// Asks the core to enqueue a fresh registration (dead secret, or a device-auth
     /// request that arrived before any registration).
     var onNeedsRegistration: (() -> Void)?
+    /// The server has moved this device off the person who logged out.
+    var onRebound: (() -> Void)?
 
     init(
         queue: RequestQueue,
@@ -200,7 +202,7 @@ final class Drainer {
         case .success:
             queue.remove(ids: Set(group.map(\.id)))
             if kind == .register {
-                applyConfirmedRegistration(group[0], responseBody: response.body)
+                applyConfirmedRegistration(group[0], sent: payload, responseBody: response.body)
                 return .sentRegistration
             }
             return .sent
@@ -225,17 +227,24 @@ final class Drainer {
     /// The deferred half of registration bookkeeping, applied only on a confirmed
     /// 2xx. The `deviceSecret` in the body is returned exactly once — losing it
     /// strands this device without a way to authenticate anything ever again.
-    private func applyConfirmedRegistration(_ request: QueuedRequest, responseBody: Data?) {
+    private func applyConfirmedRegistration(
+        _ request: QueuedRequest, sent: [String: Any], responseBody: Data?
+    ) {
         if let data = responseBody,
            let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let secret = parsed["deviceSecret"] as? String, !secret.isEmpty {
             secrets.write(secret)
         }
+        let before = store.current
+        let rebound = before.rebindPending && sent["anonymousId"] as? String == before.anonymousId
         store.mutate {
             if let fingerprint = request.commitFingerprint {
                 $0.lastRegisteredFingerprint = fingerprint
             }
+            $0.registeredOnce = true
+            if rebound { $0.rebindPending = false }
         }
+        if rebound { onRebound?() }
     }
 
     /// A permanent rejection is dropped, but a drop that takes identifiers with it

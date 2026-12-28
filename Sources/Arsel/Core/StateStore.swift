@@ -24,6 +24,10 @@ struct PersistedState: Codable {
     /// Fingerprint of the last registration a drain confirmed, so an unchanged
     /// device is never re-reported.
     var lastRegisteredFingerprint: String?
+    /// The server has confirmed a registration, whatever happened to the fingerprint since.
+    var registeredOnce: Bool = false
+    /// True from logout until the server confirms this device moved to the new anonymous contact.
+    var rebindPending: Bool = false
     var enablementStatus: String?
     var installReported: Bool = false
     var sessionStartedAtMs: Int64 = 0
@@ -35,6 +39,8 @@ struct PersistedState: Codable {
 }
 
 extension PersistedState {
+    var isKnownToServer: Bool { registeredOnce || lastRegisteredFingerprint != nil }
+
     /// Field by field, so a missing key or a wrong type costs that field its default rather than
     /// the whole file. The synthesized decoder ignores property defaults and throws `keyNotFound`:
     /// 1.2.0–1.4.0 read a 1.1.0 file that way, failed, and minted a new installation and identity
@@ -55,6 +61,8 @@ extension PersistedState {
         pushVendor = read(.pushVendor)
         optedOut = read(.optedOut) ?? false
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
+        registeredOnce = read(.registeredOnce) ?? false
+        rebindPending = read(.rebindPending) ?? false
         enablementStatus = read(.enablementStatus)
         installReported = read(.installReported) ?? false
         sessionStartedAtMs = read(.sessionStartedAtMs) ?? 0
@@ -69,6 +77,8 @@ final class StateStore {
     private let fileURL: URL
     private var state: PersistedState
     private let log: ArselLog
+    /// Lets `anonymousId` be read without queueing behind a request on the core's serial queue.
+    private let lock = NSRecursiveLock()
 
     init(directory: URL, log: ArselLog) {
         self.fileURL = directory.appendingPathComponent("state.json")
@@ -84,15 +94,22 @@ final class StateStore {
         }
     }
 
-    /// Read the current state. Callers must be on the core's serial queue.
-    var current: PersistedState { state }
+    var current: PersistedState {
+        lock.lock()
+        defer { lock.unlock() }
+        return state
+    }
 
     func mutate(_ change: (inout PersistedState) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
         change(&state)
         persist()
     }
 
     func anonymousIdOrCreate() -> String {
+        lock.lock()
+        defer { lock.unlock() }
         if let existing = state.anonymousId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.anonymousId = minted }
@@ -100,6 +117,8 @@ final class StateStore {
     }
 
     func installationIdOrCreate() -> String {
+        lock.lock()
+        defer { lock.unlock() }
         if let existing = state.installationId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.installationId = minted }
