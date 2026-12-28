@@ -14,8 +14,12 @@ stays compatible with every released SDK version, so nobody has to update.
 
 - **`identify()` with a different `externalId` now does a `reset()` first,** which gives a new anonymous ID
   and drops the stored email and phone number.
+  It also ends the open session, so the next return to the app starts a new one and can trigger "app
+  open" messages.
   *What to do:* pass the email and phone number again if they still apply, and do not keep the anonymous
   ID across logins.
+- **An in-app message on screen closes when the person changes.** No dismissal is reported for it.
+  *What to do:* nothing, unless you call `reset()` or `identify()` while a message you need is open.
 - **After a logout, in-app messages wait until the server confirms it.** Without a connection, or while push
   is switched off for the organization, none show.
   *What to do:* nothing, unless your app expects a message right after `reset()`. Do not rely on that.
@@ -34,7 +38,8 @@ stays compatible with every released SDK version, so nobody has to update.
 - **`identify()` with another `externalId` left the device on the previous person's contact.** The
   first login of an anonymous user still keeps the anonymous ID, so their history merges as before.
 - **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
-  and the opt-out stays in force.
+  and the opt-out stays in force. A device that 1.4.1 left with the last person this way moves on the
+  first start after the update.
 - **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
   answers at once, and still returns the new ID right after `reset()`.
 - **A device that lost its device secret could never report again until a reinstall.** It now comes
@@ -44,8 +49,9 @@ stays compatible with every released SDK version, so nobody has to update.
   installation ID and the SDK logs an error.
 - **Events waited while the organization had push switched off.** The server then refuses the device's
   registration, and everything behind it in the queue stayed there until it was dropped after seven
-  days. Events and an opt-out now go out regardless, at their usual pace. The registration is tried
-  again when the app is used, after a wait of its own of up to 7.5 minutes.
+  days. Events and an opt-out now go out regardless, at their usual pace. Only an opt-out made after a
+  logout waits until the server has taken the logout, or it would unsubscribe the person who left. The
+  registration is tried again when the app is used, after a wait of its own of up to 7.5 minutes.
 - **An opt-out could be lost.** Made before the first registration had gone through, it was never sent
   and the device was registered anyway; made offline, it was dropped after seven days. It is now sent
   after the registration and stays queued until it is delivered. While it cannot be sent it delays
