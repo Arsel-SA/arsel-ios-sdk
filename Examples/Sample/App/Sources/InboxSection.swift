@@ -44,6 +44,19 @@ private final class InboxModel: ObservableObject {
     }
 }
 
+private extension View {
+    /// Runs when the middle of the view is on the screen. `onAppear` also runs for views below it.
+    func onSeen(perform: @escaping () -> Void) -> some View {
+        background(GeometryReader { geometry in
+            let frame = geometry.frame(in: .global)
+            let isSeen = UIScreen.main.bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+            Color.clear
+                .onAppear { if isSeen { perform() } }
+                .onChange(of: isSeen) { if $0 { perform() } }
+        })
+    }
+}
+
 private struct InboxCardView: View {
     let card: ArselInboxCard
 
@@ -70,7 +83,7 @@ private struct InboxCardView: View {
         .cornerRadius(8)
         .contentShape(Rectangle())
         .onTapGesture { Arsel.inbox.markRead(card.id) }
-        .onAppear { Arsel.inbox.markViewed(card.id) }
+        .onSeen { Arsel.inbox.markViewed(card.id) }
     }
 
     private func tap(_ button: ArselInboxButton) {
