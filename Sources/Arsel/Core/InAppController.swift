@@ -63,24 +63,26 @@ final class InAppController {
     private var suppressed = false
     private var fetching = false
 
-    /// Counts the people who used this phone: `audience` as the serial queue has it, `announced` as
-    /// soon as somebody logs out, which a request on that queue can be seconds ahead of.
-    private(set) var audience = 0
-    private var announced = 0
-    private let announcedLock = NSLock()
-
     /// Set once a display surface exists; absent on a headless host, where in-app stays inert.
     var present: ((InAppMessage) -> Void)?
-
-    /// Takes a message off the screen: it was for the last person, and the next one's answers would
-    /// count for them. Called from any thread.
-    var closeShown: (() -> Void)?
 
     /// Defers a catalogue fetch to a later turn of the core's queue.
     ///
     /// `refresh()` blocks on the network, and `onEvent` runs inline on the event path — calling it
     /// directly would make an ordinary `track()` wait out an HTTP round-trip.
     var scheduleRefresh: (() -> Void)?
+
+    /// Takes the message on screen or about to be shown away. No dismissal is reported.
+    var closeShown: (() -> Void)?
+
+    /// Somebody else was named, and what is held here is still the last person's.
+    var isChangingPerson: () -> Bool = { false }
+
+    /// Whether to fetch although the cached catalogue is still fresh.
+    var isRefetchDue: () -> Bool = { false }
+
+    /// Every answer to a catalogue fetch.
+    var onAnswer: ((TransportResponse) -> Void)?
 
     /// Resolved lazily so the controller can be built before registration completes.
     private let context: () -> (clientKey: String, baseUrl: String, installationId: String)?
@@ -106,27 +108,16 @@ final class InAppController {
             nowMs: clock())
     }
 
-    /// Any thread. Follow with `clearAudience()` on the serial queue.
-    func announceChangeOfPerson() {
-        announcedLock.lock()
-        announced += 1
-        announcedLock.unlock()
-        closeShown?()
-    }
-
-    /// Any thread. False once the person `audience` stood for has logged out.
-    func isCurrent(_ audience: Int) -> Bool {
-        announcedLock.lock()
-        defer { announcedLock.unlock() }
-        return audience == announced
-    }
-
-    /// Local only, so nothing of the last person waits for a network. Fetches run on the same serial
-    /// queue, so none can land after this.
-    func clearAudience() {
-        audience += 1
+    /// The cached messages may be another person's.
+    func clearCatalogue() {
         catalogue = nil
         store.mutate { $0.catalogueBody = nil }
+    }
+
+    func dropLastPerson() {
+        clearCatalogue()
+        releaseActive()
+        closeShown?()
     }
 
     func setSuppressed(_ value: Bool) {
@@ -162,7 +153,7 @@ final class InAppController {
 
     func refresh(force: Bool = false) {
         let now = clock()
-        if !force, let cached = catalogue,
+        if !force, !isRefetchDue(), let cached = catalogue,
            now - cached.fetchedAtMs < Int64(cached.ttlSeconds) * 1000 {
             return
         }
@@ -189,6 +180,8 @@ final class InAppController {
 
         let response = transport.get(url: url, headers: headers, authenticated: true)
 
+        onAnswer?(response)
+
         // Checked before the result: a 304 classifies as success but carries no body, and parsing
         // one would blank the very cache the conditional request exists to preserve.
         if response.code == HTTP_NOT_MODIFIED {
@@ -203,7 +196,6 @@ final class InAppController {
         }
         guard response.result == .success,
               let parsed = InAppParser.catalogue(from: response.body, nowMs: clock()) else {
-            // A bare 404 here also means an unknown client key or an unprovisioned org.
             return
         }
 
@@ -219,7 +211,7 @@ final class InAppController {
     /// A trigger fired. Never throws — it sits on the caller's event path, and an in-app failure
     /// must not take an analytics event down with it.
     func observe(type: String, eventName: String?, properties: [String: String]) {
-        guard isCurrent(audience) else { return }
+        guard !isChangingPerson() else { return }
         guard let chosen = pick(nowMs: clock(), type: type, eventName: eventName, properties: properties) else {
             return
         }

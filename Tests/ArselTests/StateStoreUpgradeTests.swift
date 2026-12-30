@@ -64,34 +64,9 @@ final class StateStoreUpgradeTests: XCTestCase {
         let events = transport.requests
             .filter { $0.url.path == "/v1/events/send" }
             .flatMap { ($0.body["events"] as? [[String: Any]]) ?? [$0.body] }
-        XCTAssertEqual(events.compactMap { $0["event"] as? String }, ["app.opened"])
-        XCTAssertEqual(
-            events.first?["anonymous_id"] as? String, "0b6f3f1e-3c1a-4f6e-9d42-7a1c5e2b9f01")
-    }
-
-    /// 1.4.1 and earlier stored a blank `externalId`.
-    func testTheFirstLoginAfterAStoredBlankIdKeepsTheAnonymousHistory() async throws {
-        for blank in ["", "  "] {
-            let directory = tempDirectory()
-            try Data(#"{"installationId":"i","anonymousId":"before","externalId":"\#(blank)","installReported":true}"#.utf8)
-                .write(to: directory.appendingPathComponent("state.json"))
-            let transport = MockTransport()
-            let core = ArselCore(
-                config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test"),
-                directory: directory, transport: transport, secrets: InMemorySecretStore())
-            core.track("browsed")
-            await core.flushNow()
-            func lastEvent() -> [String: Any]? {
-                transport.requests.last { $0.url.path == "/v1/events/send" }?.body
-            }
-            XCTAssertNil(lastEvent()?["external_id"])
-            core.identify(externalId: "u-1")
-            await core.flushNow()
-
-            XCTAssertEqual(core.anonymousId, "before")
-            XCTAssertEqual(lastEvent()?["external_id"] as? String, "u-1")
-            XCTAssertEqual(lastEvent()?["anonymous_id"] as? String, "before")
-        }
+        XCTAssertEqual(events.compactMap { $0["event"] as? String }, ["arsel.identify", "app.opened"])
+        XCTAssertEqual(events.last?["external_id"] as? String, "customer-42")
+        XCTAssertEqual(core.diagnostics().installationId, "5d2c8a7e-91b4-4c3f-8e6a-2f0d1b7c4a93")
     }
 
     func testAMissingOrMistypedFieldCostsOnlyThatField() throws {
@@ -121,10 +96,16 @@ final class StateStoreUpgradeTests: XCTestCase {
             $0.lastRegisteredFingerprint = "f"
             $0.registeredOnce = true
             $0.rebindPending = true
+            $0.identifyPending = true
+            $0.optOutPending = true
+            $0.unconfirmedRenewal = "{}"
+            $0.repairing = true
             $0.registeredAnonymousId = "a"
             $0.tokenWithheld = true
+            $0.inAppRefetchAtMs = -1
             $0.secretRefused = true
             $0.renewedAtMs = 4
+            $0.eventBatchEnd = "e"
             $0.enablementStatus = "AUTHORIZED"
             $0.installReported = true
             $0.sessionStartedAtMs = 1

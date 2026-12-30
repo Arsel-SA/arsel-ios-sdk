@@ -136,12 +136,96 @@ final class RegistrationWithoutTokenTests: XCTestCase {
             .filter { ($0["event"] as? String)?.hasPrefix("step.") == true }.count
     }
 
-    /// The server learns the anonymous ID of the inbox from a registration, and 1.4.1 sent its last one
-    /// before the server kept it.
-    func testAPhoneThat141RegisteredRegistersOnceMore() throws {
-        for optedOut in [false, true] {
+    /// The token stays on the phone, and the opt-out goes out once.
+    func testAnOptOutBeforeTheFirstRegistrationWithholdsTheToken() {
+        let core = makeCore()
+        core.optOut()
+        core.setPushToken("aa", vendor: .apns)
+        core.reset()
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
+        XCTAssertTrue(core.diagnostics().optedOut)
+        let count = backend.registrations.count
+
+        core.setPushToken("bb", vendor: .apns)
+        core.setEnablementStatus(.authorized)
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(backend.registrations.count, count, "a token changes nothing after an opt-out")
+
+        // Not even as a new installation.
+        secrets.secret = nil
+        core.onForeground()
+        run(core)
+        XCTAssertNotNil(secrets.secret)
+        XCTAssertTrue(tokens.allSatisfy { $0 == nil })
+        XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 2, "once for each installation")
+    }
+
+    func testTheIdentityFollowsARegistrationWithoutAToken() {
+        for hasToken in [false, true] {
             directory = tempDirectory()
-            try Data(#"{"schemaVersion":2,"installationId":"i","anonymousId":"a","pushToken":"aa","pushVendor":"apns","optedOut":\#(optedOut),"installReported":true,"lastRegisteredFingerprint":"old"}"#.utf8)
+            secrets.secret = nil
+            backend.hasPushOff = true
+            backend.forgetRequests()
+            let core = makeCore()
+            if hasToken { core.setPushToken("aa", vendor: .apns) }
+            core.onForeground()
+            core.identify(externalId: "A")
+            core.identify(externalId: "B")
+            run(core)
+            let paths = backend.requests.map(\.path)
+            XCTAssertLessThan(
+                paths.lastIndex { $0.hasSuffix("/push/subscriptions") }!, paths.lastIndex { $0.hasSuffix("/events/send") }!)
+            XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId)
+            XCTAssertEqual(backend.events.last?["external_id"] as? String, "B")
+            XCTAssertEqual(backend.events.last?["anonymous_id"] as? String, core.anonymousId)
+        }
+    }
+
+    func testAnUnchangedPhoneRegistersOnceMoreForTheInbox() throws {
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        let state = directory.appendingPathComponent("state.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as! [String: Any]
+        XCTAssertNotNil(json.removeValue(forKey: "registeredAnonymousId"))
+        try JSONSerialization.data(withJSONObject: json).write(to: state)
+        let next = makeCore()
+        for _ in 0..<3 {
+            next.onForeground()
+            run(next)
+        }
+        XCTAssertEqual(tokens, ["aa", "aa"])
+    }
+
+    func testANewTokenThatIsRefusedHoldsNothingBack() {
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        backend.hasPushOff = true
+        backend.isDown = true
+        core.setPushToken("bb", vendor: .apns)
+        core.engagement(EngagementRecord(messageId: "m1", eventType: .opened, timestampMs: nowMs))
+        run(core)
+        backend.isDown = false
+        nowMs += 10 * 60 * 1000
+        core.track("wake")
+        run(core)
+        XCTAssertEqual(tokens, ["aa"], "it is registered already, so not again without one")
+        XCTAssertEqual(backend.sent("/push/engagements").count, 1)
+        let sent = backend.requests.map(\.path)
+        XCTAssertLessThan(
+            sent.firstIndex { $0.hasSuffix("/push/engagements") }!, sent.lastIndex { $0.hasSuffix("/events/send") }!)
+    }
+
+    /// The inbox needs a registration that a version without it did not note.
+    func testAPhoneRegisteredByAVersionWithoutTheInboxRegistersOnceMore() throws {
+        for (version, optedOut) in [(2, false), (2, true), (3, false), (3, true)] {
+            directory = tempDirectory()
+            try Data(#"{"schemaVersion":\#(version),"installationId":"i","anonymousId":"a","pushToken":"aa","pushVendor":"apns","optedOut":\#(optedOut),"installReported":true,"registeredOnce":true,"lastRegisteredFingerprint":"old"}"#.utf8)
                 .write(to: directory.appendingPathComponent("state.json"))
             backend.secrets["i"] = "good"
             secrets.secret = "good"

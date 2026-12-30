@@ -62,7 +62,7 @@ The SDK opens no links. For a tapped button, look at `button.action`:
 
 ## When the list is refreshed
 
-The SDK asks the server when the app comes to the foreground and after a login, at most as often as the
+The SDK asks the server when the app comes to the foreground and a few seconds after a login, at most as often as the
 server allows, which is normally every five minutes. Call `refresh()` for pull to refresh and when your inbox
 screen opens:
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// The saved list of cards, what the user did to them, and the calls that keep both in step with the server.
 ///
-/// The list belongs to an anonymous ID, as it does on the server. `changeOwner` empties it on the caller's
+/// The list belongs to an anonymous ID. `changeOwner` empties it on the caller's
 /// thread, and every later write names its owner, so nothing of the last person can come back.
 ///
 /// `run` blocks on the network and belongs to the core's serial queue, like registrations: a call can then
@@ -74,8 +74,6 @@ final class InboxEngine: @unchecked Sendable {
     private let onMain: (@escaping () -> Void) -> Void
     /// The server does not know this device.
     var onDeviceNotFound: (() -> Void)?
-    /// The server took this device's secret.
-    var onDeviceAccepted: (() -> Void)?
 
     private let lock = NSRecursiveLock()
     private var saved: Saved
@@ -186,7 +184,7 @@ final class InboxEngine: @unchecked Sendable {
     func changeOwner(to owner: String) {
         locked {
             let unsent = saved.actions.filter { !$0.isSent }
-            // Of two changes in a row only the first is the person the server knows.
+            // Of two changes in a row, only the first left a person who was registered.
             if !unsent.isEmpty { leftBehind = (saved.owner, unsent) }
             var next = Saved(owner: owner)
             next.clockSkewMs = saved.clockSkewMs
@@ -292,8 +290,7 @@ final class InboxEngine: @unchecked Sendable {
     }
 
     /// What sends the last person's unsent actions, as that person. Ask for it before the change of person
-    /// is saved, and run it before the device is registered again: afterwards the server does not know these
-    /// cards.
+    /// is saved, and run it before the device is registered again.
     func leftBehindSender() -> () -> Void {
         guard let left = locked({ () -> (owner: String, actions: [Action])? in
             defer { leftBehind = nil }
@@ -371,11 +368,7 @@ final class InboxEngine: @unchecked Sendable {
         guard isRefused || (response.result == .success && isForCurrentPerson(response, access)) else {
             return failed(response, access)
         }
-        if isRefused {
-            log.w("the server refused an inbox action (HTTP \(response.code)) — dropped")
-        } else {
-            onDeviceAccepted?()
-        }
+        if isRefused { log.w("the server refused an inbox action (HTTP \(response.code)) — dropped") }
         let ids = Set(batch.map(\.id))
         return change(access.anonymousId) { saved in
             for index in saved.actions.indices where ids.contains(saved.actions[index].id) {
@@ -427,7 +420,6 @@ final class InboxEngine: @unchecked Sendable {
 
         let response = transport.get(url: url, headers: headers, authenticated: true)
         if response.code == HTTP_NOT_MODIFIED {
-            onDeviceAccepted?()
             return change(access.anonymousId) {
                 ($0.fetchedAtMs, $0.isStale) = (clock(), false)
                 $0.actions.removeAll { sent.contains($0.id) }
@@ -437,7 +429,6 @@ final class InboxEngine: @unchecked Sendable {
         guard response.result == .success, isForCurrentPerson(response, access),
               let page = Self.object(response.body), let list = page["messages"] as? [Any],
               let raw = try? JSONSerialization.data(withJSONObject: list) else { return failed(response, access) }
-        onDeviceAccepted?()
         return change(access.anonymousId) {
             let now = clock()
             $0.cards = String(decoding: raw, as: UTF8.self)

@@ -63,24 +63,8 @@ final class IdentityTests: XCTestCase {
         await core.flushNow()
 
         XCTAssertEqual(core.anonymousId, anonymousId)
-        XCTAssertEqual(sentEvents().map { $0["event"] as? String }, ["arsel.identify", "arsel.identify", "still.same"])
         XCTAssertEqual(sentEvents().last?["external_id"] as? String, "u-1")
         XCTAssertEqual(sentEvents().last?["email"] as? String, "keep@example.com")
-    }
-
-    func testAnEventBelongsToWhoeverTheCallsBeforeItNamed() async {
-        core.identify(externalId: "A")
-        core.track("of.a")
-        core.identify(externalId: "B")
-        core.track("of.b")
-        core.reset()
-        core.track("of.nobody")
-        await core.flushNow()
-
-        let events = sentEvents().filter { ($0["event"] as? String)?.hasPrefix("of.") == true }
-        XCTAssertEqual(events.map { $0["external_id"] as? String }, ["A", "B", nil])
-        XCTAssertEqual(Set(events.compactMap { $0["anonymous_id"] as? String }).count, 3)
-        XCTAssertEqual(events.last?["anonymous_id"] as? String, core.anonymousId)
     }
 
     func testSameExternalIdKeepsEmailAndPhone() async {

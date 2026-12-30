@@ -55,7 +55,7 @@ The SDK emits these itself; `track()` cannot create or overwrite them.
 | `arsel.app_installed` | the first launch after the app is installed | `app_version`, `sdk_version`, `platform` |
 | `arsel.session_start` | the app comes to the foreground, cold or after 30+ minutes away | — |
 | `arsel.session_end` | discovered on the **next** foreground, backdated to when the app left | `duration_seconds` |
-| `arsel.identify` | `identify()` supplied at least one identifier | — |
+| `arsel.identify` | `identify()` supplied at least one identifier; also after a registration, and once after an update from 1.4.1 or earlier, while somebody is signed in | — |
 | `arsel.screen_view` | `screen()` was called | `screen_name`, plus whatever you passed |
 
 `arsel.app_installed` fires ahead of that launch's `arsel.session_start`, and its flag lives in the
@@ -72,15 +72,16 @@ static func identify(externalId: String? = nil, email: String? = nil, phoneNumbe
 
 Client-asserted identity; persists and rides every later event; emits `arsel.identify` now. At
 least one argument required. Shape-validated (E.164 / email-ish) — invalid values are rejected with
-a logged error, never stored. A *different* `externalId` is a change of person: it does what
-[`reset()`](#reset) does first, so the anonymous id rotates and stored email/phone are dropped. Triggers
+a logged error, never stored. A *different* `externalId` does what
+[`reset()`](#reset) does first. Triggers
 re-registration so the device's contact binding follows. See [Identity](identity.md).
 
 ## `reset()`
 
 Logout. Rotates the anonymous id, forgets identifiers, re-registers under the new anonymous
-identity. **Never touches push opt-out.** In-app messages of the previous person are removed at once,
-and new ones arrive only after the server has confirmed that registration.
+identity. **Never touches push opt-out.** Cached in-app messages are removed, and new ones arrive after
+the server has confirmed that registration. An open message closes without a dismissal, and the open
+session ends without `arsel.session_end`.
 
 ## `optOut()`
 

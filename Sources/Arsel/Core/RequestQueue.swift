@@ -34,18 +34,15 @@ struct QueuedRequest: Codable {
     /// A newer request with the same key evicts the queued older one (register/state):
     /// only the latest snapshot of a device is worth sending. Nil for events and
     /// engagements — every one is its own fact.
-    let dedupeKey: String?
+    var dedupeKey: String?
     /// ENQUEUE time, never the event's own timestamp: the drain's age cap measures
     /// queue residence, and a backdated `session_end` would otherwise arrive
     /// pre-expired. (This exact conflation was a shipped bug in the Android SDK.)
-    var createdAtMs: Int64
+    let createdAtMs: Int64
     /// Written to `lastRegisteredFingerprint` only when the drain sees a confirmed
     /// 2xx — committing at enqueue would leave the SDK believing it had registered
     /// after a request that never reached the server.
     var commitFingerprint: String? = nil
-    /// Opt-outs only: the anonymous id of who asked. An opt-out changes the contact the server has this
-    /// device on. Nil when an earlier version queued it.
-    var person: String? = nil
 }
 
 /// Durable FIFO of pending requests: one JSON file, rewritten atomically on every
@@ -73,7 +70,7 @@ final class RequestQueue {
         }
     }
 
-    /// A request this version cannot read, left by a newer one, costs that request and not the queue.
+    /// A request this version cannot read costs that request and not the queue.
     private struct Readable: Decodable {
         let request: QueuedRequest?
         init(from decoder: Decoder) throws { request = try? QueuedRequest(from: decoder) }
@@ -84,24 +81,20 @@ final class RequestQueue {
     func snapshot() -> [QueuedRequest] { items }
 
     func enqueue(_ request: QueuedRequest) {
-        // The same registration again keeps the wait of the one the server refused, and starts its seven
-        // days over: it must not run out while it is still wanted.
-        if request.kind == .register, let fingerprint = request.commitFingerprint,
-           let same = items.firstIndex(where: { $0.kind == .register && $0.commitFingerprint == fingerprint }) {
-            items[same].createdAtMs = request.createdAtMs
-            persist()
-            return
+        if request.kind == .register, let same = items.firstIndex(where: { $0.kind == .register }) {
+            // Keeps its place: what was queued after it still goes after it.
+            items[same] = request
+        } else {
+            if let key = request.dedupeKey {
+                items.removeAll { $0.dedupeKey == key }
+            }
+            items.append(request)
         }
-        if let key = request.dedupeKey {
-            // The opt-out of somebody who logged out since is not replaced by the next one's.
-            items.removeAll { $0.dedupeKey == key && $0.person == request.person }
-        }
-        items.append(request)
         if items.count > maxDepth {
             log.w("request queue exceeded \(maxDepth) — dropping oldest")
-            // Never an opt-out: it can wait here for long, and lost it would leave the device subscribed.
             var excess = items.count - maxDepth
             items.removeAll {
+                // Never an opt-out: without it the device would go on receiving pushes.
                 guard excess > 0, $0.kind != .unsubscribe else { return false }
                 excess -= 1
                 return true
@@ -113,6 +106,17 @@ final class RequestQueue {
     func remove(ids: Set<String>) {
         guard !ids.isEmpty else { return }
         items.removeAll { ids.contains($0.id) }
+        persist()
+    }
+
+    /// A registration with an anonymous ID that is no longer in use.
+    func dropRegistration() {
+        remove(ids: Set(items.filter { $0.kind == .register }.map(\.id)))
+    }
+
+    /// An opt-out made so far is not replaced by the next person's.
+    func keepOptOut() {
+        for index in items.indices where items[index].kind == .unsubscribe { items[index].dedupeKey = nil }
         persist()
     }
 
@@ -134,7 +138,7 @@ enum DrainPolicy {
     /// offline stretch, short enough that what does arrive is worth bucketing.
     static let maxAgeMs: Int64 = 7 * 24 * 60 * 60 * 1000
 
-    /// An opt-out never runs out of time: dropped, the device would go on receiving pushes.
+    /// An opt-out does not run out of time, or the device would go on receiving pushes.
     static func isExpired(_ request: QueuedRequest, nowMs: Int64) -> Bool {
         request.kind != .unsubscribe && isExpired(createdAtMs: request.createdAtMs, nowMs: nowMs)
     }

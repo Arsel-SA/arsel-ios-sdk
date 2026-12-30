@@ -40,19 +40,14 @@ final class PushController {
 
     /// Enqueue a registration when the device's registration-relevant facts changed
     /// (or `force`). The fingerprint is committed only when a drain confirms a 2xx.
-    /// `repairing`: the device needs a secret before anything it queued can go out.
+    /// `repairing`: the device needs a new secret.
     func registerIfNeeded(force: Bool = false, repairing: Bool = false) {
-        // Opted out before the server knew this device: it registers all the same, because the inbox needs
-        // no push, but its token stays here and the opt-out follows the registration.
-        let isFirstAfterOptOut = store.current.optedOut && !store.current.tokenWithheld
-            && !mayBeKnownToServer
-        if isFirstAfterOptOut { store.mutate { $0.tokenWithheld = true } }
+        if store.current.optedOut, !mayBeKnownToServer { store.mutate { $0.tokenWithheld = true } }
         let state = store.current
-        // After any other opt-out, only to move the device off the person who logged out, to tell the
-        // server who uses it, or to get a secret back. The server keeps the opt-out through all three, and
-        // one that is still queued follows the registration.
-        guard !state.optedOut || (state.tokenWithheld && !state.isKnownToServer)
-            || ((state.isKnownToServer || isQueued(.unsubscribe)) && (repairing || state.rebindPending)) else {
+        // An opted-out device registers only for the first time, for its anonymous ID or for a new secret,
+        // and stays opted out.
+        let isNeeded = repairing || !state.isRegisteredAsCurrentPerson
+        guard !state.optedOut || isNeeded else {
             log.i("push is opted out on this device — not registering")
             return
         }
@@ -72,7 +67,7 @@ final class PushController {
             device.osVersion ?? "", device.deviceTimezone ?? "", device.deviceLocale ?? "",
         ].joined(separator: "|")
 
-        if !force && fingerprint == state.lastRegisteredFingerprint {
+        if !force, state.isRegisteredAsCurrentPerson, fingerprint == state.lastRegisteredFingerprint {
             return
         }
 
@@ -91,10 +86,9 @@ final class PushController {
             dedupeKey: "register",
             createdAtMs: clock(),
             commitFingerprint: fingerprint))
-        if isFirstAfterOptOut { enqueueOptOut() }
     }
 
-    /// A queued registration may have reached the server without us hearing back.
+    /// A queued registration may have reached the server without an answer.
     private var mayBeKnownToServer: Bool {
         store.current.isKnownToServer || isQueued(.register) || isQueued(.unsubscribe)
     }
@@ -105,8 +99,7 @@ final class PushController {
         guard !state.optedOut else { return }
         guard let token = state.pushToken, state.lastRegisteredFingerprint != nil else {
             // Never registered: the state route needs device auth, which only a
-            // registration mints. Register instead — it carries the same facts. So does a device
-            // without a token, which has nothing else to report.
+            // registration mints. Register instead — it carries the same facts.
             registerIfNeeded()
             return
         }
@@ -134,15 +127,11 @@ final class PushController {
     /// which never touches push.
     func optOut() {
         store.mutate { $0.optedOut = true }
-        // A queued registration is followed by the opt-out and not dropped.
         guard mayBeKnownToServer else {
+            // The opt-out follows once that brings a secret.
             registerIfNeeded()
             return
         }
-        enqueueOptOut()
-    }
-
-    private func enqueueOptOut() {
         let body = PushBodies.unsubscribe(installationId: store.installationIdOrCreate())
         guard let json = serialize(body) else { return }
         enqueue(QueuedRequest(
@@ -150,8 +139,7 @@ final class PushController {
             kind: .unsubscribe,
             body: json,
             dedupeKey: "unsubscribe",
-            createdAtMs: clock(),
-            person: store.anonymousIdOrCreate()))
+            createdAtMs: clock()))
     }
 
     /// One engagement signal. One engagement per notification tap: `opened` for the

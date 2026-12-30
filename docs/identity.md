@@ -34,8 +34,8 @@ Arsel.identify(externalId: user.id, phoneNumber: "+966501234567")
 - **Validation is client-side and strict**: email must look like an email, phone must be E.164
   (`+9665…`). An invalid value is *rejected and logged, never stored* — a stored bad identifier
   would turn every subsequent event into a permanent 400 and silently drop the user's history.
-- **Changing `externalId` to a different value drops stored email and phone.** They belonged to the
-  previous identity. Re-assert them if they carry over.
+- **A different `externalId` is a different person.** It does what `reset()` does first, so pass email
+  and phone again if they still apply.
 
 ## How the push subscription finds the same contact
 
@@ -44,7 +44,7 @@ as an event does: a subscription registered before login still lands on the cont
 built, and `identify()` merges that contact forward.
 
 When your backend already knows who is signed in and you want the binding asserted server-side,
-read `Arsel.installationId`, send it to your server, and have it call
+read `Arsel.diagnostics()?.installationId`, send it to your server on each start, and have it call
 `POST /v1/push/devices` with your secret API key. That binding is authoritative and overrides
 the anonymous one — and the secret key never leaves your server.
 
@@ -58,8 +58,7 @@ Rotates the anonymous id (the next person on this device does not inherit the hi
 `externalId`/email/phone, closes session state, empties the [inbox](inbox.md), and re-registers the device under the new anonymous
 identity.
 
-`identify()` with an `externalId` other than the current one starts with the same steps, so an app
-that skips the logout does not leave the device with the previous person.
+`identify()` with an `externalId` other than the current one starts with the same steps.
 
 **`reset()` never touches push.** The backend's opt-out is durable and non-resurrectable, so a
 logout that called it would permanently kill push on a shared device for everyone after.

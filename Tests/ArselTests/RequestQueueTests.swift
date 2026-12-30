@@ -2,13 +2,6 @@ import XCTest
 @testable import Arsel
 
 final class RequestQueueTests: XCTestCase {
-    func testAFullQueueKeepsTheOptOut() {
-        let queue = RequestQueue(directory: tempDirectory(), log: quietLog, maxDepth: 3)
-        queue.enqueue(QueuedRequest(id: "o", kind: .unsubscribe, body: "{}", dedupeKey: "unsubscribe", createdAtMs: 0))
-        for id in ["1", "2", "3", "4"] { queue.enqueue(makeQueuedEvent(id: id)) }
-        XCTAssertEqual(queue.snapshot().map(\.id), ["o", "3", "4"])
-    }
-
     func testPersistsAcrossInstancesInOrder() {
         let dir = tempDirectory()
         let first = RequestQueue(directory: dir, log: quietLog)
@@ -31,14 +24,14 @@ final class RequestQueueTests: XCTestCase {
         XCTAssertEqual(RequestQueue(directory: dir, log: quietLog).snapshot().map(\.id), ["b"])
     }
 
-    func testDedupeKeyEvictsOlderRequest() {
+    func testANewerRegistrationTakesThePlaceOfTheOlderOne() {
         let queue = RequestQueue(directory: tempDirectory(), log: quietLog)
         queue.enqueue(QueuedRequest(
             id: "r1", kind: .register, body: "{}", dedupeKey: "register", createdAtMs: 1))
         queue.enqueue(makeQueuedEvent(id: "e1"))
         queue.enqueue(QueuedRequest(
             id: "r2", kind: .register, body: "{}", dedupeKey: "register", createdAtMs: 2))
-        XCTAssertEqual(queue.snapshot().map(\.id), ["e1", "r2"])
+        XCTAssertEqual(queue.snapshot().map(\.id), ["r2", "e1"])
     }
 
     func testEventsNeverEvictEachOther() {
@@ -56,17 +49,11 @@ final class RequestQueueTests: XCTestCase {
         XCTAssertEqual(queue.snapshot().first?.id, "e1")
     }
 
-    func testCorruptFileStartsEmptyRatherThanCrashing() throws {
-        let dir = tempDirectory()
-        try Data("not json".utf8).write(to: dir.appendingPathComponent("queue.json"))
-        XCTAssertEqual(RequestQueue(directory: dir, log: quietLog).count, 0)
-    }
-
-    func testDrainPolicyAgeCap() {
-        let now: Int64 = 10 * 24 * 60 * 60 * 1000
-        XCTAssertTrue(DrainPolicy.isExpired(createdAtMs: 0, nowMs: now))
-        XCTAssertFalse(DrainPolicy.isExpired(createdAtMs: now - DrainPolicy.maxAgeMs, nowMs: now))
-        XCTAssertTrue(DrainPolicy.isExpired(createdAtMs: now - DrainPolicy.maxAgeMs - 1, nowMs: now))
+    func testAFullQueueKeepsTheOptOut() {
+        let queue = RequestQueue(directory: tempDirectory(), log: quietLog, maxDepth: 3)
+        queue.enqueue(QueuedRequest(id: "o", kind: .unsubscribe, body: "{}", dedupeKey: "unsubscribe", createdAtMs: 0))
+        for id in ["1", "2", "3", "4"] { queue.enqueue(makeQueuedEvent(id: id)) }
+        XCTAssertEqual(queue.snapshot().map(\.id), ["o", "3", "4"])
     }
 
     func testARequestLeftByANewerVersionCostsOnlyItself() throws {
@@ -78,5 +65,18 @@ final class RequestQueueTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: rows).write(to: file)
 
         XCTAssertEqual(RequestQueue(directory: directory, log: quietLog).snapshot().map(\.id), ["purchase"])
+    }
+
+    func testCorruptFileStartsEmptyRatherThanCrashing() throws {
+        let dir = tempDirectory()
+        try Data("not json".utf8).write(to: dir.appendingPathComponent("queue.json"))
+        XCTAssertEqual(RequestQueue(directory: dir, log: quietLog).count, 0)
+    }
+
+    func testDrainPolicyAgeCap() {
+        let now: Int64 = 10 * 24 * 60 * 60 * 1000
+        XCTAssertTrue(DrainPolicy.isExpired(createdAtMs: 0, nowMs: now))
+        XCTAssertFalse(DrainPolicy.isExpired(createdAtMs: now - DrainPolicy.maxAgeMs, nowMs: now))
+        XCTAssertTrue(DrainPolicy.isExpired(createdAtMs: now - DrainPolicy.maxAgeMs - 1, nowMs: now))
     }
 }

@@ -53,8 +53,7 @@ func classify(code: Int, authenticated: Bool) -> TransportResult {
     return .permanent
 }
 
-/// Whether a refusal is about this device and not about the route. The backend answers a bare
-/// "Not Found" or a code for the first, and names the path ("Cannot POST …") for the second.
+/// A bare "Not Found" is about this device. A route the server does not have names its path instead.
 func isUnknownDevice(_ response: TransportResponse) -> Bool {
     guard response.code == 404, let body = response.body,
           let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }

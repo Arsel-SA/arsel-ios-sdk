@@ -67,11 +67,18 @@ final class PushControllerTests: XCTestCase {
         XCTAssertEqual(ApnsEnvironment.resolve(isSimulator: true), "sandbox")
     }
 
+    private func confirmRegistration() {
+        store.mutate {
+            $0.lastRegisteredFingerprint = captured[0].commitFingerprint
+            $0.registeredAnonymousId = $0.anonymousId
+        }
+    }
+
     func testUnchangedDeviceIsNotReRegistered() {
         let controller = makeController()
         controller.setToken("t1", vendor: .apns)
         // Simulate the drain confirming the registration.
-        store.mutate { $0.lastRegisteredFingerprint = captured[0].commitFingerprint }
+        confirmRegistration()
         controller.registerIfNeeded()
         XCTAssertEqual(captured.count, 1, "same fingerprint — nothing to report")
 
@@ -91,7 +98,7 @@ final class PushControllerTests: XCTestCase {
     func testOptOutIsDurableAndBlocksReRegistration() {
         let controller = makeController()
         controller.setToken("t1", vendor: .apns)
-        store.mutate { $0.lastRegisteredFingerprint = captured[0].commitFingerprint }
+        confirmRegistration()
         captured.removeAll()
 
         controller.optOut()
@@ -104,13 +111,13 @@ final class PushControllerTests: XCTestCase {
         XCTAssertTrue(captured.isEmpty, "an opted-out device must not re-register")
     }
 
-    func testOptOutBeforeAnyRegistrationRegistersWithoutTheTokenAndFollowsIt() {
+    func testOptOutBeforeAnyRegistrationRegistersWithoutTheToken() {
         store.mutate {
             $0.pushToken = "t1"
             $0.pushVendor = "apns"
         }
         makeController().optOut()
-        XCTAssertEqual(captured.map(\.kind), [.register, .unsubscribe])
+        XCTAssertEqual(captured.map(\.kind), [.register], "the opt-out follows once that is confirmed")
         for key in ["deviceToken", "vendor", "apnsEnvironment"] { XCTAssertNil(body(at: 0)[key], key) }
         XCTAssertTrue(store.current.optedOut)
     }
@@ -118,7 +125,7 @@ final class PushControllerTests: XCTestCase {
     func testStateReportMatchesPushDeviceStateDto() {
         let controller = makeController()
         controller.setToken("t1", vendor: .apns)
-        store.mutate { $0.lastRegisteredFingerprint = captured[0].commitFingerprint }
+        confirmRegistration()
         captured.removeAll()
 
         controller.setEnablementStatus(.authorized)
@@ -137,7 +144,7 @@ final class PushControllerTests: XCTestCase {
     func testUnchangedEnablementStatusIsNotReReported() {
         let controller = makeController()
         controller.setToken("t1", vendor: .apns)
-        store.mutate { $0.lastRegisteredFingerprint = captured[0].commitFingerprint }
+        confirmRegistration()
         captured.removeAll()
 
         controller.setEnablementStatus(.denied)

@@ -465,12 +465,79 @@ final class InboxTests: XCTestCase {
         core.identify(externalId: "A")
         XCTAssertEqual(campaigns(core), ["c1", "c2"])
         run(core)
+        pass(6_000, core)
         XCTAssertEqual(campaigns(core), ["c3", "c1", "c2"])
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 2)
         let calls = inbox.lists.count
         core.identify(externalId: "A")
         run(core)
+        pass(6_000, core)
         XCTAssertEqual(inbox.lists.count, calls, "the same person again is no reason to ask")
+    }
+
+    /// The server applies an identity a moment after it has accepted it.
+    func testTheListIsLoadedAgainOnceTheIdentityWasAccepted() {
+        for restarts in [false, true] {
+            directory = tempDirectory()
+            inbox.campaigns = ["c1"]
+            var core = openedCore()
+            core.identify(externalId: "A")
+            run(core)
+            pass(6_000, core)
+            core.identify(externalId: "B")
+            run(core)
+            XCTAssertEqual(campaigns(core), ["c1"], "asked for as soon as the device is registered")
+            inbox.campaigns = ["c2"]
+            if restarts {
+                timers = []
+                core = makeCore()
+                run(core)
+            }
+            pass(6_000, core)
+            XCTAssertEqual(campaigns(core), ["c2"], "restarts: \(restarts)")
+            let calls = inbox.lists.count
+            pass(60_000, core)
+            core.onForeground()
+            run(core)
+            XCTAssertEqual(inbox.lists.count, calls, "once")
+        }
+    }
+
+    func testALoginAfterAnEmailAloneLoadsTheListAgain() {
+        let core = openedCore()
+        core.identify(email: "a@example.test")
+        run(core)
+        pass(6_000, core)
+        let calls = inbox.lists.count
+        core.identify(externalId: "A")
+        run(core)
+        pass(6_000, core)
+        XCTAssertEqual(inbox.lists.count, calls + 1)
+    }
+
+    func testTheRepairAfterAnUpdateEmptiesTheListAndLoadsItAgain() throws {
+        _ = openedCore()
+        XCTAssertTrue(savedFile.contains("Title c1"))
+        let state = directory.appendingPathComponent("state.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as! [String: Any]
+        json["schemaVersion"] = 2
+        json["externalId"] = "B"
+        try JSONSerialization.data(withJSONObject: json).write(to: state)
+        backend.isDown = true
+        timers = []
+        let core = makeCore()
+        XCTAssertNotEqual(core.anonymousId, json["anonymousId"] as? String)
+        XCTAssertEqual(core.inbox.snapshot, .empty)
+        run(core)
+
+        backend.isDown = false
+        nowMs += 600_000
+        core.onForeground()
+        run(core)
+        inbox.campaigns = ["c2"]
+        pass(6_000, core)
+        XCTAssertEqual(campaigns(core), ["c2"])
+        XCTAssertEqual(inbox.lists.last?.headers["X-Arsel-Anonymous-ID"], core.anonymousId)
     }
 
     func testAFirstLoginKeepsTheListWhenTheAppEndsBeforeItIsSaved() throws {
@@ -881,7 +948,7 @@ final class InboxTests: XCTestCase {
         let core = openedCore()
         backend.refusesDevices = true
         var calls = 0
-        backend.onRequest = { _ in calls += 1 }
+        backend.onRequest = { if !$0.hasSuffix("/in-app/bundle") { calls += 1 } }
         for _ in 0..<360 {
             core.onForeground()
             pass(10_000, core)
