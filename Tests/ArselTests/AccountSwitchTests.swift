@@ -270,7 +270,7 @@ final class AccountSwitchTests: XCTestCase {
             device.run()
             device.core.track("show")
             device.run()
-            XCTAssertEqual([shown, closed], [2, 1])
+            XCTAssertEqual([shown, closed], [2, 2], "closed by the call, and again once it is saved")
         }
     }
 
@@ -360,7 +360,8 @@ final class AccountSwitchTests: XCTestCase {
         device.core.track("later")
         device.run()
         XCTAssertEqual(device.backend.events.count, 1)
-        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), 1, "only the one made offline")
+        XCTAssertEqual(
+            Set(device.backend.registrations.compactMap { $0["anonymousId"] as? String }), [device.core.anonymousId])
     }
 
     /// Every way to a new anonymous ID, with the queue lost and the host passing no token again.

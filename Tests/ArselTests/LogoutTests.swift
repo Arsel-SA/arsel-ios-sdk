@@ -1,0 +1,217 @@
+import XCTest
+@testable import Arsel
+
+/// Calls that name the person count when they return, also while a request waits for its answer.
+final class LogoutTests: XCTestCase {
+    private var device: TestDevice!
+
+    override func setUp() {
+        super.setUp()
+        startOver()
+    }
+
+    private func startOver() {
+        device = TestDevice()
+        device.launchRegistered()
+    }
+
+    private func signInA() {
+        device.core.identify(externalId: "A", email: "a@example.test")
+        device.open()
+    }
+
+    private func lastEvent(_ name: String) -> [String: Any]? {
+        device.backend.events.last { $0["event"] as? String == name }
+    }
+
+    private var isChangeNoted: Bool {
+        FileManager.default.fileExists(atPath: device.directory.appendingPathComponent("next-person.json").path)
+    }
+
+    func testALogoutOutlivesAKill() throws {
+        signInA()
+        XCTAssertNotNil(device.cachedCatalogue)
+        var loggedOutId: String?
+        try device.launchAfterAKill {
+            $0.reset()
+            loggedOutId = $0.anonymousId
+        }
+        XCTAssertEqual(device.core.anonymousId, loggedOutId)
+        XCTAssertFalse(device.core.diagnostics().hasAssertedIdentity)
+        XCTAssertNil(device.cachedCatalogue)
+        XCTAssertFalse(isChangeNoted, "the state has it now")
+
+        device.core.track("later")
+        device.open()
+        XCTAssertNotNil(lastEvent("later"))
+        XCTAssertNil(lastEvent("later")?["external_id"])
+        XCTAssertEqual(lastEvent("later")?["anonymous_id"] as? String, loggedOutId)
+        XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, loggedOutId)
+        // It is not applied again.
+        device.core.identify(externalId: "C")
+        device.run()
+        device.launch()
+        XCTAssertTrue(device.core.diagnostics().hasAssertedIdentity)
+    }
+
+    func testALoginOutlivesAKill() throws {
+        let changes: [(ArselCore) -> Void] = [
+            { $0.identify(externalId: "B") },
+            { $0.reset(); $0.identify(externalId: "B") },
+        ]
+        for change in changes {
+            startOver()
+            signInA()
+            var id: String?
+            try device.launchAfterAKill { change($0); id = $0.anonymousId }
+            XCTAssertEqual(device.core.anonymousId, id)
+            device.open()
+            // Sent without another call from the app, behind the registration.
+            let paths = device.backend.requests.map(\.path)
+            let registered = paths.lastIndex { $0.hasSuffix("/push/subscriptions") } ?? .max
+            XCTAssertLessThan(registered, paths.lastIndex { $0.hasSuffix("/events/send") } ?? 0)
+            let identify = lastEvent("arsel.identify")
+            XCTAssertEqual(identify?["external_id"] as? String, "B")
+            XCTAssertEqual(identify?["anonymous_id"] as? String, id)
+            XCTAssertNil(identify?["email"], "that was the last person's")
+        }
+    }
+
+    /// The state has the logout already, or there was none: the login is the only thing left to lose.
+    func testAFirstLoginOutlivesAKillAndKeepsTheAnonymousId() throws {
+        for isAfterLogout in [true, false] {
+            startOver()
+            let firstId = device.core.anonymousId
+            var id: String?
+            try device.launchAfterAKill(
+                whileWaitingFor: isAfterLogout ? "/push/subscriptions" : "/events/send",
+                sentBy: { if isAfterLogout { $0.reset() } else { $0.track("slow") } },
+                {
+                    id = $0.anonymousId
+                    $0.identify(externalId: "B")
+                })
+            XCTAssertEqual(id == firstId, !isAfterLogout)
+            XCTAssertEqual(device.core.anonymousId, id)
+            device.open()
+            XCTAssertEqual(lastEvent("arsel.identify")?["external_id"] as? String, "B")
+            XCTAssertEqual(lastEvent("arsel.identify")?["anonymous_id"] as? String, id)
+            XCTAssertFalse(isChangeNoted)
+        }
+    }
+
+    /// What the last person left in the queue is handled as after a logout that was saved.
+    func testALogoutThatOutlivedAKillLeavesNoRegistrationAndKeepsTheOptOut() throws {
+        let firstId = device.core.anonymousId
+        device.backend.isDown = true
+        device.core.optOut()
+        device.run()
+        device.nowMs += 10 * 60 * 1000
+        try device.launchAfterAKill(whileWaitingFor: "/unsubscribe") { $0.reset() }
+        device.core.optOut()
+        device.run()
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertEqual(pushCalls, ["unsubscribe", "subscriptions", "unsubscribe"])
+        XCTAssertNotEqual(device.backend.registrations.last?["anonymousId"] as? String, firstId)
+    }
+
+    func testARegistrationOfTheLastPersonIsNotSentAfterAKill() throws {
+        let firstId = device.core.anonymousId
+        device.backend.isDown = true
+        device.core.setPushToken("bb", vendor: .apns)
+        device.run()
+        device.nowMs += 10 * 60 * 1000
+        try device.launchAfterAKill(whileWaitingFor: "/push/subscriptions") { $0.reset() }
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        device.core.track("early")
+        device.run()
+        XCTAssertNotNil(lastEvent("early"))
+        device.open()
+        XCTAssertFalse(device.backend.registrations.contains { $0["anonymousId"] as? String == firstId })
+        XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, device.core.anonymousId)
+    }
+
+    func testAMessageForTheLastPersonIsClosedAtOnceAndNoneFollows() {
+        for change in [{ $0.reset() }, { $0.identify(externalId: "B") }] as [(ArselCore) -> Void] {
+            startOver()
+            signInA()
+            var shown = 0, closed = 0
+            device.core.setInAppPresenter { _ in shown += 1 }
+            device.core.inApp.closeShown = { closed += 1 }
+            device.whileWaiting(for: "/events/send", sentBy: { $0.track("slow") }) {
+                device.core.track("show") // before the change, and not looked at yet
+                change(device.core)
+                XCTAssertEqual(closed, 1, "at once")
+            }
+            XCTAssertEqual(shown, 0)
+            device.core.track("show")
+            device.run()
+            XCTAssertEqual(shown, 1)
+        }
+    }
+
+    func testReadingTheAnonymousIdDoesNotWaitForAnAnswer() {
+        let started = Date()
+        device.whileWaiting(for: "/events/send", sentBy: { $0.track("slow") }) {
+            _ = device.core.anonymousId
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        }
+    }
+
+    // MARK: Opt-outs
+
+    private var pushCalls: [String] {
+        device.backend.requests.map(\.path).filter { $0.contains("/push/") }.map { String($0.split(separator: "/").last!) }
+    }
+
+    func testTheOptOutsOfTwoPeopleEachGoOutInTheirPlace() {
+        device.backend.isDown = true
+        device.core.optOut()
+        device.core.reset()
+        device.core.optOut()
+        device.core.optOut()
+        device.run()
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertEqual(pushCalls, ["subscriptions", "unsubscribe", "subscriptions", "unsubscribe"])
+        XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+    }
+
+    /// Without a secret the first one can only go once the second person is registered.
+    func testAnOptOutThatIsTooLateIsDroppedForTheNextPersonsOwn() {
+        device.secrets.secret = nil
+        device.backend.isDown = true
+        device.core.optOut()
+        device.core.reset()
+        device.core.optOut()
+        device.run()
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertEqual(pushCalls.filter { $0 == "unsubscribe" }.count, 1)
+        XCTAssertEqual(pushCalls.last, "unsubscribe")
+        XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+    }
+
+    /// The server has the registration, and the phone never heard back.
+    func testAnOptOutBeforeTheFirstAnswerSurvivesALogout() {
+        device = TestDevice()
+        device.launch()
+        device.backend.losesInstallationAnswers = true
+        device.core.setPushToken("aa", vendor: .apns)
+        device.run()
+        device.backend.losesInstallationAnswers = false
+        device.core.optOut()
+        device.core.reset()
+        device.run()
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertEqual(pushCalls.last, "unsubscribe")
+        XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, device.core.anonymousId)
+        XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+        XCTAssertTrue(device.core.diagnostics().optedOut)
+    }
+}

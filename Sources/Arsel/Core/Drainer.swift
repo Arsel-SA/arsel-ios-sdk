@@ -111,8 +111,9 @@ final class Drainer {
                     continue
                 case .sentRegistration:
                     // A fresh secret exists; whatever was waiting on it can retry
-                    // in the next pass.
+                    // in the next pass. That starts now, as the queue may have changed.
                     skipped.removeAll()
+                    index = live.count
                 case .skip:
                     let state = store.current
                     if group[0].kind == .inAppEvent, state.isBetweenPeople {

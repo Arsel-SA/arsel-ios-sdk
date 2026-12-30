@@ -65,8 +65,8 @@ extension PersistedState {
 
     var hasIdentity: Bool { externalId != nil || email != nil || phoneNumber != nil }
 
-    mutating func rotateAnonymousId() {
-        anonymousId = UUID().uuidString.lowercased()
+    mutating func rotateAnonymousId(to id: String = UUID().uuidString.lowercased()) {
+        anonymousId = id
         // The registration carried the old anonymousId; invalidate so the
         // next one re-sends the new binding.
         registeredOnce = isKnownToServer
@@ -75,7 +75,7 @@ extension PersistedState {
     }
 
     /// Everything about the person who used this device so far.
-    mutating func forgetPerson() {
+    mutating func forgetPerson(newAnonymousId: String) {
         externalId = nil
         email = nil
         phoneNumber = nil
@@ -83,7 +83,12 @@ extension PersistedState {
         backgroundedAtMs = 0
         repairing = false
         inAppRefetchAtMs = 0
-        rotateAnonymousId()
+        rotateAnonymousId(to: newAnonymousId)
+    }
+
+    mutating func logIn(_ externalId: String?) {
+        if !hasIdentity { inAppRefetchAtMs = -1 }
+        self.externalId = externalId ?? self.externalId
     }
 
     /// Once, on state an earlier version wrote.
@@ -146,8 +151,18 @@ extension String {
     var nonBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
+/// Who uses the device after a logout or a login, saved by that call itself. The state waits for the
+/// serial queue, where a request can take seconds, and the app may end before that.
+struct NextPerson: Codable {
+    var anonymousId: String
+    var externalId: String?
+}
+
 final class StateStore {
     private let fileURL: URL
+    private let nextPersonURL: URL
+    private var nextPerson: NextPerson?
+    private let lock = NSRecursiveLock()
     private var state: PersistedState
     private let log: ArselLog
     /// The version of the file this launch found. Nil without one, as on a fresh install.
@@ -155,6 +170,7 @@ final class StateStore {
 
     init(directory: URL, log: ArselLog) {
         self.fileURL = directory.appendingPathComponent("state.json")
+        self.nextPersonURL = directory.appendingPathComponent("next-person.json")
         self.log = log
         if let data = try? Data(contentsOf: fileURL),
            var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
@@ -169,15 +185,71 @@ final class StateStore {
         }
     }
 
-    /// Read the current state. Callers must be on the core's serial queue.
-    var current: PersistedState { state }
+    /// Finishes a logout or login the app did not live to save. True for another person.
+    func resumeChange() -> Bool {
+        guard let data = try? Data(contentsOf: nextPersonURL),
+              let next = try? JSONDecoder().decode(NextPerson.self, from: data) else { return false }
+        nextPerson = next
+        let isOther = state.anonymousId != next.anonymousId
+        mutate {
+            if isOther { $0.forgetPerson(newAnonymousId: next.anonymousId) }
+            guard $0.externalId != next.externalId else { return }
+            $0.logIn(next.externalId)
+            $0.identifyPending = true
+        }
+        return isOther
+    }
+
+    /// Any thread. On disk when it returns; the state follows on the serial queue. Nil is a logout.
+    ///
+    /// - Returns: the new anonymous ID when this is another person.
+    func name(_ externalId: String?) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let named = nextPerson ?? NextPerson(anonymousId: anonymousIdOrCreate(), externalId: state.externalId)
+        if externalId != nil, externalId == named.externalId { return nil }
+        let isOther = externalId == nil || named.externalId != nil
+        let next = NextPerson(
+            anonymousId: isOther ? UUID().uuidString.lowercased() : named.anonymousId, externalId: externalId)
+        nextPerson = next
+        do {
+            try JSONEncoder().encode(next).write(to: nextPersonURL, options: .atomic)
+        } catch {
+            log.e("could not persist the change of person: \(error)")
+        }
+        return isOther ? next.anonymousId : nil
+    }
+
+    /// Any thread. As the last call left it.
+    var namedAnonymousId: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return nextPerson?.anonymousId ?? anonymousIdOrCreate()
+    }
+
+    /// Another person was named and the state does not have them yet.
+    var isChangingPerson: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return nextPerson.map { $0.anonymousId != state.anonymousId } ?? false
+    }
+
+    var current: PersistedState {
+        lock.lock()
+        defer { lock.unlock() }
+        return state
+    }
 
     func mutate(_ change: (inout PersistedState) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
         change(&state)
         persist()
     }
 
     func anonymousIdOrCreate() -> String {
+        lock.lock()
+        defer { lock.unlock() }
         if let existing = state.anonymousId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.anonymousId = minted }
@@ -185,6 +257,8 @@ final class StateStore {
     }
 
     func installationIdOrCreate() -> String {
+        lock.lock()
+        defer { lock.unlock() }
         if let existing = state.installationId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.installationId = minted }
@@ -197,6 +271,11 @@ final class StateStore {
             try data.write(to: fileURL, options: .atomic)
         } catch {
             log.e("could not persist SDK state: \(error)")
+            return
+        }
+        if let next = nextPerson, next.anonymousId == state.anonymousId, next.externalId == state.externalId {
+            nextPerson = nil
+            try? FileManager.default.removeItem(at: nextPersonURL)
         }
     }
 }

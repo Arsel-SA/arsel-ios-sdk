@@ -23,6 +23,8 @@ final class ArselCore {
     let push: PushController
     let inApp: InAppController
 
+    /// Keeps logouts and logins in the same order on disk and on the serial queue.
+    private let personLock = NSLock()
     private var drainScheduled = false
     private var consecutiveFailures = 0
     private var retryNotBeforeMs: Int64 = 0
@@ -47,6 +49,7 @@ final class ArselCore {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
+        let resumedChange = store.resumeChange()
         // Before anything can mint: `mirrorExtensionContext()` below creates the installation id
         // whenever an App Group is configured.
         self.alreadyInstalled =
@@ -61,6 +64,7 @@ final class ArselCore {
             store.mutate { $0.upgrade(hasSecret: hasSecret) }
         }
         self.requestQueue = RequestQueue(directory: directory, log: log)
+        if resumedChange { requestQueue.keepOptOut() }
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.
         let http = transport ?? URLSessionTransport(timeout: config.networkTimeout, log: log)
@@ -82,7 +86,8 @@ final class ArselCore {
         }
         self.events = EventController(store: store, enqueue: enqueueRef, log: log, clock: clock)
         self.push = PushController(
-            store: store, enqueue: enqueueRef, log: log, clock: clock, deviceSnapshot: deviceSnapshot)
+            store: store, enqueue: enqueueRef, log: log, clock: clock, deviceSnapshot: deviceSnapshot,
+            isQueued: { kind in queueRef.snapshot().contains { $0.kind == kind } })
         self.sessions = SessionTracker(store: store, events: events, clock: clock)
         self.installs = InstallTracker(store: store, events: events)
 
@@ -130,11 +135,13 @@ final class ArselCore {
         drainer.onRebound = { [weak self] in
             self?.inApp.clearCatalogue()
             self?.inApp.scheduleRefresh?()
+            self?.renewLeftOptOut()
         }
         drainer.onRegistered = { [weak self] in self?.registered(withNewSecret: $0) }
         drainer.onRegistrationRefused = { [weak self] in self?.inApp.scheduleRefresh?() }
         drainer.onIdentityAccepted = { [weak self] in self?.identityAccepted() }
         drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
+        inApp.isChangingPerson = { storeRef.isChangingPerson }
         inApp.isRefetchDue = { storeRef.current.inAppRefetchAtMs > 0 && storeRef.current.inAppRefetchAtMs <= clock() }
         inApp.onAnswer = { [weak self] response in
             guard let self else { return }
@@ -146,6 +153,9 @@ final class ArselCore {
         mirrorExtensionContext()
         if store.current.identifyPending {
             serial.async { self.sendStoredIdentity() }
+        } else if resumedChange {
+            // Ahead of whatever the next person does.
+            serial.async { self.push.registerIfNeeded() }
         }
         if store.current.optOutPending {
             serial.async {
@@ -170,8 +180,12 @@ final class ArselCore {
     }
 
     func identify(externalId: String? = nil, email: String? = nil, phoneNumber: String? = nil) {
+        let externalId = externalId?.nonBlank
+        personLock.lock()
+        defer { personLock.unlock() }
+        // A different externalId is a different person: the same as a logout first.
+        let newAnonymousId = externalId.flatMap { nameNextPerson($0) }
         serial.async {
-            let externalId = externalId?.nonBlank
             var email = email?.nonBlank
             var phone = phoneNumber?.nonBlank
             // Rejected here rather than stored: one malformed identifier would ride
@@ -188,17 +202,13 @@ final class ArselCore {
                 self.log.w("identify() needs at least one of externalId, email or phoneNumber")
                 return
             }
-            // A different externalId is a different person: the same as a logout first.
-            let previous = self.store.current.externalId
-            let changesPerson = externalId != nil && previous != nil && externalId != previous
             self.store.mutate { state in
-                if changesPerson { state.forgetPerson() }
-                if !state.hasIdentity { state.inAppRefetchAtMs = -1 }
-                if let externalId { state.externalId = externalId }
+                if let newAnonymousId { state.forgetPerson(newAnonymousId: newAnonymousId) }
+                state.logIn(externalId)
                 if let email { state.email = email }
                 if let phone { state.phoneNumber = phone }
             }
-            if changesPerson { self.dropLastPerson() }
+            if newAnonymousId != nil { self.dropLastPerson() }
             self.push.registerIfNeeded()
             // Sent immediately rather than on the next track(): the merge is what
             // the caller asked for.
@@ -211,16 +221,35 @@ final class ArselCore {
     /// Deliberately does NOT touch the push opt-out — that is `optOut()`, and
     /// calling it here would permanently kill push on a shared device.
     func reset() {
+        personLock.lock()
+        defer { personLock.unlock() }
+        guard let newAnonymousId = nameNextPerson(nil) else { return }
         serial.async {
-            self.store.mutate { $0.forgetPerson() }
+            self.store.mutate { $0.forgetPerson(newAnonymousId: newAnonymousId) }
             self.dropLastPerson()
             self.push.registerIfNeeded()
             self.log.i("identity reset")
         }
     }
 
+    /// On the caller's thread, holding `personLock`. Returns the new anonymous ID of another person.
+    private func nameNextPerson(_ externalId: String?) -> String? {
+        let newAnonymousId = store.name(externalId)
+        if newAnonymousId != nil { inApp.closeShown?() }
+        return newAnonymousId
+    }
+
+    /// The server has moved on before the last person's opt-out could go. The device stays opted out.
+    private func renewLeftOptOut() {
+        let left = requestQueue.snapshot().filter { $0.kind == .unsubscribe }
+        guard !left.isEmpty else { return }
+        requestQueue.remove(ids: Set(left.map(\.id)))
+        push.optOut()
+    }
+
     private func dropLastPerson() {
         requestQueue.dropRegistration()
+        requestQueue.keepOptOut()
         inApp.dropLastPerson()
     }
 
@@ -343,7 +372,7 @@ final class ArselCore {
     }
 
     var anonymousId: String {
-        serial.sync { store.anonymousIdOrCreate() }
+        store.namedAnonymousId
     }
 
     func diagnostics() -> ArselDiagnostics {
