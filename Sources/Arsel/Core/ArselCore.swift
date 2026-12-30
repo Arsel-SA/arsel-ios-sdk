@@ -27,6 +27,7 @@ final class ArselCore {
     private var consecutiveFailures = 0
     private var retryNotBeforeMs: Int64 = 0
     private let clock: () -> Int64
+    private let wakeUp: (DispatchQueue, Int64, @escaping () -> Void) -> Void
 
     init(
         config: ArselConfig,
@@ -34,11 +35,15 @@ final class ArselCore {
         transport: Transport? = nil,
         secrets: SecretStore? = nil,
         clock: @escaping () -> Int64 = nowMillis,
-        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture
+        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
+        wakeUp: @escaping (DispatchQueue, Int64, @escaping () -> Void) -> Void = { queue, waitMs, work in
+            queue.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs)), execute: work)
+        }
     ) {
         let log = ArselLog(level: config.logLevel)
         self.log = log
         self.clock = clock
+        self.wakeUp = wakeUp
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
@@ -51,6 +56,10 @@ final class ArselCore {
         #else
         self.secrets = secrets ?? FileSecretStore(directory: directory)
         #endif
+        if let version = store.loadedSchemaVersion, version < 3 {
+            let hasSecret = self.secrets.read() != nil
+            store.mutate { $0.upgrade(hasSecret: hasSecret) }
+        }
         self.requestQueue = RequestQueue(directory: directory, log: log)
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.
@@ -78,15 +87,26 @@ final class ArselCore {
         self.installs = InstallTracker(store: store, events: events)
 
         let storeRef = store
+        let drainerRef = drainer
         let clientKey = config.clientKey
         let baseUrl = config.baseUrl
+        let inAppStore = InAppStore(directory: directory, log: log)
+        // What is cached is from before the change of person or the update.
+        let saved = store.current
+        if saved.rebindPending, !saved.repairing || saved.identifyPending { inAppStore.mutate { $0.catalogueBody = nil } }
         self.inApp = InAppController(
-            store: InAppStore(directory: directory, log: log),
+            store: inAppStore,
             transport: http,
             secrets: self.secrets,
-            enqueue: enqueueRef,
+            enqueue: { request in
+                // From a message that was still closing.
+                if !storeRef.current.isBetweenPeople { enqueueRef(request) }
+            },
             context: {
-                guard let installationId = storeRef.current.installationId else { return nil }
+                let state = storeRef.current
+                guard let installationId = state.installationId,
+                      !state.rebindPending || state.repairing && drainerRef.isRegistrationRefused
+                else { return nil }
                 return (clientKey: clientKey, baseUrl: baseUrl, installationId: installationId)
             },
             log: log,
@@ -105,9 +125,36 @@ final class ArselCore {
         trigger.fire = { [weak self] in self?.scheduleDrain() }
         drainer.onNeedsRegistration = { [weak self] in
             // Called from inside a drain, already on the serial queue.
-            self?.push.registerIfNeeded(force: true)
+            self?.push.registerIfNeeded(force: true, repairing: true)
+        }
+        drainer.onRebound = { [weak self] in
+            self?.inApp.clearCatalogue()
+            self?.inApp.scheduleRefresh?()
+        }
+        drainer.onRegistered = { [weak self] in self?.registered(withNewSecret: $0) }
+        drainer.onRegistrationRefused = { [weak self] in self?.inApp.scheduleRefresh?() }
+        drainer.onIdentityAccepted = { [weak self] in self?.identityAccepted() }
+        drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
+        inApp.isRefetchDue = { storeRef.current.inAppRefetchAtMs > 0 && storeRef.current.inAppRefetchAtMs <= clock() }
+        inApp.onAnswer = { [weak self] response in
+            guard let self else { return }
+            if response.result == .success, self.inApp.isRefetchDue() {
+                self.store.mutate { $0.inAppRefetchAtMs = 0 }
+            }
+            self.drainer.inAppAnswered(response)
         }
         mirrorExtensionContext()
+        if store.current.identifyPending {
+            serial.async { self.sendStoredIdentity() }
+        }
+        if store.current.optOutPending {
+            serial.async {
+                self.push.registerIfNeeded()
+                self.push.optOut()
+                self.store.mutate { $0.optOutPending = false }
+            }
+        }
+        if store.current.inAppRefetchAtMs > 0 { serial.async { self.scheduleRefetch() } }
     }
 
     // MARK: Public-surface operations (each hops onto the serial queue)
@@ -124,8 +171,9 @@ final class ArselCore {
 
     func identify(externalId: String? = nil, email: String? = nil, phoneNumber: String? = nil) {
         serial.async {
-            var email = email
-            var phone = phoneNumber
+            let externalId = externalId?.nonBlank
+            var email = email?.nonBlank
+            var phone = phoneNumber?.nonBlank
             // Rejected here rather than stored: one malformed identifier would ride
             // every subsequent event, 400 each one, and silently drop them all.
             if let value = email, !Identifiers.isValidEmail(value) {
@@ -140,23 +188,21 @@ final class ArselCore {
                 self.log.w("identify() needs at least one of externalId, email or phoneNumber")
                 return
             }
+            // A different externalId is a different person: the same as a logout first.
+            let previous = self.store.current.externalId
+            let changesPerson = externalId != nil && previous != nil && externalId != previous
             self.store.mutate { state in
-                if let externalId {
-                    // A different externalId is a different person: the stored email
-                    // and phone belonged to the previous identity.
-                    if let previous = state.externalId, previous != externalId {
-                        state.email = nil
-                        state.phoneNumber = nil
-                    }
-                    state.externalId = externalId
-                }
+                if changesPerson { state.forgetPerson() }
+                if !state.hasIdentity { state.inAppRefetchAtMs = -1 }
+                if let externalId { state.externalId = externalId }
                 if let email { state.email = email }
                 if let phone { state.phoneNumber = phone }
             }
+            if changesPerson { self.dropLastPerson() }
+            self.push.registerIfNeeded()
             // Sent immediately rather than on the next track(): the merge is what
             // the caller asked for.
             self.events.trackReserved(EventBodies.identify)
-            self.push.registerIfNeeded()
         }
     }
 
@@ -166,21 +212,50 @@ final class ArselCore {
     /// calling it here would permanently kill push on a shared device.
     func reset() {
         serial.async {
-            self.store.mutate { state in
-                state.externalId = nil
-                state.email = nil
-                state.phoneNumber = nil
-                state.sessionStartedAtMs = 0
-                state.backgroundedAtMs = 0
-                state.anonymousId = UUID().uuidString.lowercased()
-                // The registration carried the old anonymousId; invalidate so the
-                // next one re-sends the new binding.
-                state.lastRegisteredFingerprint = nil
-            }
+            self.store.mutate { $0.forgetPerson() }
+            self.dropLastPerson()
             self.push.registerIfNeeded()
             self.log.i("identity reset")
         }
     }
+
+    private func dropLastPerson() {
+        requestQueue.dropRegistration()
+        inApp.dropLastPerson()
+    }
+
+    /// Behind the registration, as in `identify()`.
+    private func sendStoredIdentity() {
+        requestQueue.dropRegistration()
+        push.registerIfNeeded()
+        events.trackReserved(EventBodies.identify)
+        store.mutate { $0.identifyPending = false }
+    }
+
+    private func registered(withNewSecret: Bool) {
+        if store.current.identifyPending {
+            // An event that is still to be sent carries it too.
+            if !drainer.isIdentityQueued { events.trackReserved(EventBodies.identify) }
+            store.mutate { $0.identifyPending = false }
+        }
+        guard withNewSecret else { return }
+        if store.current.optedOut { push.optOut() }
+        inApp.scheduleRefresh?()
+    }
+
+    private func identityAccepted() {
+        guard store.current.inAppRefetchAtMs == -1 else { return }
+        store.mutate { $0.inAppRefetchAtMs = clock() + Self.refetchDelayMs }
+        scheduleRefetch()
+    }
+
+    private func scheduleRefetch() {
+        // Past the due time, as the two clocks can differ a little.
+        let waitMs = max(0, store.current.inAppRefetchAtMs - clock()) + 500
+        wakeUp(serial, min(waitMs, Self.refetchDelayMs + 500)) { [weak self] in self?.inApp.refresh() }
+    }
+
+    private static let refetchDelayMs: Int64 = 5_000
 
     func optOut() {
         serial.async { self.push.optOut() }
@@ -209,7 +284,11 @@ final class ArselCore {
 
     func onForeground() {
         serial.async {
-            // Order matters: the session opens first, and its `arsel.session_start` is what drives
+            // Neither a pending registration nor a lost secret waits for the host to pass a token.
+            // Ahead of the session event, which then carries the identity behind the registration.
+            self.push.registerIfNeeded()
+            self.drainer.recover()
+            // Order matters: the session opens before the refresh, and its `arsel.session_start` is what drives
             // the in-app app-open trigger through the event observer. The refresh below only
             // covers a foreground that did NOT open a new session — inside the 30-minute gap the
             // catalogue can still have gone stale.
@@ -278,7 +357,7 @@ final class ArselCore {
                 installationId: state.installationId,
                 hasPushToken: state.pushToken != nil,
                 pushVendor: state.pushVendor,
-                hasDeviceSecret: secrets.read() != nil,
+                hasDeviceSecret: secrets.read() != nil && !state.secretRefused,
                 optedOut: state.optedOut,
                 enablementStatus: state.enablementStatus,
                 pendingRequests: requestQueue.count,
@@ -321,7 +400,7 @@ final class ArselCore {
             clientKey: config.clientKey,
             baseUrl: baseUrl,
             installationId: store.installationIdOrCreate())
-        switch drainer.drain(context: context) {
+        switch drainer.drain(context: context, force: force) {
         case .drained:
             consecutiveFailures = 0
             retryNotBeforeMs = 0

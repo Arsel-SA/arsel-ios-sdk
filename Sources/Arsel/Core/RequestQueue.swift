@@ -75,13 +75,24 @@ final class RequestQueue {
     func snapshot() -> [QueuedRequest] { items }
 
     func enqueue(_ request: QueuedRequest) {
-        if let key = request.dedupeKey {
-            items.removeAll { $0.dedupeKey == key }
+        if request.kind == .register, let same = items.firstIndex(where: { $0.kind == .register }) {
+            // Keeps its place: what was queued after it still goes after it.
+            items[same] = request
+        } else {
+            if let key = request.dedupeKey {
+                items.removeAll { $0.dedupeKey == key }
+            }
+            items.append(request)
         }
-        items.append(request)
         if items.count > maxDepth {
             log.w("request queue exceeded \(maxDepth) — dropping oldest")
-            items.removeFirst(items.count - maxDepth)
+            var excess = items.count - maxDepth
+            items.removeAll {
+                // Never an opt-out: without it the device would go on receiving pushes.
+                guard excess > 0, $0.kind != .unsubscribe else { return false }
+                excess -= 1
+                return true
+            }
         }
         persist()
     }
@@ -90,6 +101,11 @@ final class RequestQueue {
         guard !ids.isEmpty else { return }
         items.removeAll { ids.contains($0.id) }
         persist()
+    }
+
+    /// A registration with an anonymous ID that is no longer in use.
+    func dropRegistration() {
+        remove(ids: Set(items.filter { $0.kind == .register }.map(\.id)))
     }
 
     private func persist() {
@@ -109,6 +125,11 @@ enum DrainPolicy {
     /// Requests older than this are dropped unsent. Well beyond any realistic
     /// offline stretch, short enough that what does arrive is worth bucketing.
     static let maxAgeMs: Int64 = 7 * 24 * 60 * 60 * 1000
+
+    /// An opt-out does not run out of time, or the device would go on receiving pushes.
+    static func isExpired(_ request: QueuedRequest, nowMs: Int64) -> Bool {
+        request.kind != .unsubscribe && isExpired(createdAtMs: request.createdAtMs, nowMs: nowMs)
+    }
 
     static func isExpired(createdAtMs: Int64, nowMs: Int64) -> Bool {
         nowMs - createdAtMs > maxAgeMs
