@@ -56,6 +56,17 @@ final class RequestQueueTests: XCTestCase {
         XCTAssertEqual(queue.snapshot().map(\.id), ["o", "3", "4"])
     }
 
+    func testARequestLeftByANewerVersionCostsOnlyItself() throws {
+        let directory = tempDirectory()
+        RequestQueue(directory: directory, log: quietLog).enqueue(makeQueuedEvent(id: "purchase"))
+        let file = directory.appendingPathComponent("queue.json")
+        var rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+        rows.append(rows[0].merging(["id": "newer", "kind": "addedLater"]) { $1 })
+        try JSONSerialization.data(withJSONObject: rows).write(to: file)
+
+        XCTAssertEqual(RequestQueue(directory: directory, log: quietLog).snapshot().map(\.id), ["purchase"])
+    }
+
     func testCorruptFileStartsEmptyRatherThanCrashing() throws {
         let dir = tempDirectory()
         try Data("not json".utf8).write(to: dir.appendingPathComponent("queue.json"))

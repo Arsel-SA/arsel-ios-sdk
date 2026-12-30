@@ -63,11 +63,17 @@ final class RequestQueue {
         self.log = log
         self.maxDepth = maxDepth
         if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([QueuedRequest].self, from: data) {
-            self.items = decoded
+           let decoded = try? JSONDecoder().decode([Readable].self, from: data) {
+            self.items = decoded.compactMap(\.request)
         } else {
             self.items = []
         }
+    }
+
+    /// A request this version cannot read costs that request and not the queue.
+    private struct Readable: Decodable {
+        let request: QueuedRequest?
+        init(from decoder: Decoder) throws { request = try? QueuedRequest(from: decoder) }
     }
 
     var count: Int { items.count }
