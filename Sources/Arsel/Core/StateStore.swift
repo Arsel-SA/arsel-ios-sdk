@@ -26,14 +26,27 @@ struct PersistedState: Codable {
     var lastRegisteredFingerprint: String?
     /// The server has confirmed a registration, whatever happened to the fingerprint since.
     var registeredOnce: Bool = false
-    /// True from logout until the server confirms this device moved to the new anonymous contact.
+    /// True from a new anonymous ID until the server confirms a registration with it.
     var rebindPending: Bool = false
-    /// The server refused the secret we hold. The secret stays until a new one is in hand: it is
-    /// never given twice.
+    /// The stored identity has to be sent again with the new anonymous ID.
+    var identifyPending: Bool = false
+    /// An earlier version may not have sent the opt-out.
+    var optOutPending: Bool = false
+    /// The new anonymous ID is for the same person: until it is confirmed, the registration from
+    /// before the update still serves.
+    var repairing: Bool = false
+    /// When to load the in-app messages again. 0: not at all. -1: once the identity is accepted.
+    var inAppRefetchAtMs: Int64 = 0
+    /// The server refused the secret we hold. It stays until a new one is in hand: it is never
+    /// given twice.
     var secretRefused: Bool = false
-    /// When the device last came back as a new installation, so a server that refuses everything
-    /// cannot cause installations without end.
+    /// When the device last tried to come back as a new installation.
     var renewedAtMs: Int64 = 0
+    /// Set while the answer to a new installation is outstanding: the registration to repeat before
+    /// the next one.
+    var unconfirmedRenewal: String?
+    /// ID of the last event in the batch being sent, so a retry sends the same batch.
+    var eventBatchEnd: String?
     var enablementStatus: String?
     var installReported: Bool = false
     var sessionStartedAtMs: Int64 = 0
@@ -47,19 +60,45 @@ struct PersistedState: Codable {
 extension PersistedState {
     var isKnownToServer: Bool { registeredOnce || lastRegisteredFingerprint != nil }
 
-    /// Everything about the person who used this device so far.
-    mutating func forgetPerson(newAnonymousId: String) {
-        externalId = nil
-        email = nil
-        phoneNumber = nil
-        sessionStartedAtMs = 0
-        backgroundedAtMs = 0
-        anonymousId = newAnonymousId
+    /// From a logout or a change of person until the server has confirmed it.
+    var isBetweenPeople: Bool { rebindPending && !repairing }
+
+    var hasIdentity: Bool { externalId != nil || email != nil || phoneNumber != nil }
+
+    mutating func rotateAnonymousId() {
+        anonymousId = UUID().uuidString.lowercased()
         // The registration carried the old anonymousId; invalidate so the
         // next one re-sends the new binding.
         registeredOnce = isKnownToServer
         lastRegisteredFingerprint = nil
         rebindPending = true
+    }
+
+    /// Everything about the person who used this device so far.
+    mutating func forgetPerson() {
+        externalId = nil
+        email = nil
+        phoneNumber = nil
+        sessionStartedAtMs = 0
+        backgroundedAtMs = 0
+        repairing = false
+        inAppRefetchAtMs = 0
+        rotateAnonymousId()
+    }
+
+    /// Once, on state an earlier version wrote.
+    mutating func upgrade(hasSecret: Bool) {
+        optOutPending = optedOut
+        // Earlier versions forgot the registration on a logout. A secret proves there was one.
+        if installationId != nil, hasSecret { registeredOnce = true }
+        if externalId != nil {
+            rotateAnonymousId()
+            identifyPending = true
+            repairing = true
+        } else if optedOut, registeredOnce, lastRegisteredFingerprint == nil {
+            // A logout after an opt-out was never sent.
+            rebindPending = true
+        }
     }
 
     /// Field by field, so a missing key or a wrong type costs that field its default rather than
@@ -74,11 +113,8 @@ extension PersistedState {
         self.init()
         schemaVersion = read(.schemaVersion) ?? 1
         anonymousId = read(.anonymousId)
-        // 1.4.1 and earlier could store a blank one, and the first real login would then look like a
-        // change of person.
-        externalId = read(.externalId).flatMap { (id: String) in
-            id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : id
-        }
+        // Earlier versions could store a blank one.
+        externalId = read(.externalId).flatMap { (id: String) in id.nonBlank }
         email = read(.email)
         phoneNumber = read(.phoneNumber)
         installationId = read(.installationId)
@@ -88,8 +124,14 @@ extension PersistedState {
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
         registeredOnce = read(.registeredOnce) ?? false
         rebindPending = read(.rebindPending) ?? false
+        identifyPending = read(.identifyPending) ?? false
+        optOutPending = read(.optOutPending) ?? false
+        repairing = read(.repairing) ?? false
+        inAppRefetchAtMs = read(.inAppRefetchAtMs) ?? 0
         secretRefused = read(.secretRefused) ?? false
         renewedAtMs = read(.renewedAtMs) ?? 0
+        unconfirmedRenewal = read(.unconfirmedRenewal)
+        eventBatchEnd = read(.eventBatchEnd)
         enablementStatus = read(.enablementStatus)
         installReported = read(.installReported) ?? false
         sessionStartedAtMs = read(.sessionStartedAtMs) ?? 0
@@ -100,27 +142,19 @@ extension PersistedState {
     }
 }
 
-/// Who uses the device after a logout or a login, noted by that call itself. The state waits for the
-/// serial queue, where a request can hold it up for seconds, and the app may be gone by then.
-struct NextPerson: Codable, Equatable {
-    var anonymousId: String
-    var externalId: String?
+extension String {
+    var nonBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
 }
 
 final class StateStore {
     private let fileURL: URL
-    private let nextPersonURL: URL
-    private var nextPerson: NextPerson?
     private var state: PersistedState
     private let log: ArselLog
     /// The version of the file this launch found. Nil without one, as on a fresh install.
     let loadedSchemaVersion: Int?
-    /// Lets `anonymousId` be read without queueing behind a request on the core's serial queue.
-    private let lock = NSRecursiveLock()
 
     init(directory: URL, log: ArselLog) {
         self.fileURL = directory.appendingPathComponent("state.json")
-        self.nextPersonURL = directory.appendingPathComponent("next-person.json")
         self.log = log
         if let data = try? Data(contentsOf: fileURL),
            var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
@@ -133,54 +167,17 @@ final class StateStore {
             self.loadedSchemaVersion = nil
             self.state = PersistedState()
         }
-        // The app ended before the last change of person reached the state.
-        if let data = try? Data(contentsOf: nextPersonURL),
-           let next = try? JSONDecoder().decode(NextPerson.self, from: data) {
-            nextPerson = next
-            mutate {
-                if $0.anonymousId != next.anonymousId { $0.forgetPerson(newAnonymousId: next.anonymousId) }
-                $0.externalId = next.externalId
-            }
-        }
     }
 
-    /// Any thread. On disk when it returns; the running SDK goes on with the state until that is changed too.
-    func note(_ next: NextPerson) {
-        lock.lock()
-        defer { lock.unlock() }
-        nextPerson = next
-        do {
-            try JSONEncoder().encode(next).write(to: nextPersonURL, options: .atomic)
-        } catch {
-            log.e("could not persist the change of person: \(error)")
-        }
-    }
-
-    /// Somebody logs in and keeps the anonymous ID: the one of a change that still waits to reach the state, or
-    /// the current one.
-    func noteLogin(_ externalId: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard nextPerson != nil || state.externalId != externalId else { return }
-        note(NextPerson(anonymousId: nextPerson?.anonymousId ?? anonymousIdOrCreate(), externalId: externalId))
-    }
-
-    var current: PersistedState {
-        lock.lock()
-        defer { lock.unlock() }
-        return state
-    }
+    /// Read the current state. Callers must be on the core's serial queue.
+    var current: PersistedState { state }
 
     func mutate(_ change: (inout PersistedState) -> Void) {
-        lock.lock()
-        defer { lock.unlock() }
         change(&state)
         persist()
     }
 
     func anonymousIdOrCreate() -> String {
-        lock.lock()
-        defer { lock.unlock() }
         if let existing = state.anonymousId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.anonymousId = minted }
@@ -188,8 +185,6 @@ final class StateStore {
     }
 
     func installationIdOrCreate() -> String {
-        lock.lock()
-        defer { lock.unlock() }
         if let existing = state.installationId { return existing }
         let minted = UUID().uuidString.lowercased()
         mutate { $0.installationId = minted }
@@ -202,11 +197,6 @@ final class StateStore {
             try data.write(to: fileURL, options: .atomic)
         } catch {
             log.e("could not persist SDK state: \(error)")
-            return
-        }
-        if let next = nextPerson, next.anonymousId == state.anonymousId, next.externalId == state.externalId {
-            nextPerson = nil
-            try? FileManager.default.removeItem(at: nextPersonURL)
         }
     }
 }
@@ -216,7 +206,6 @@ final class StateStore {
 protocol SecretStore {
     func read() -> String?
     func write(_ secret: String)
-    func removeSecret()
     /// Whether a write would last, found out without touching the secret.
     func canStore() -> Bool
 }
@@ -259,15 +248,11 @@ final class KeychainSecretStore: SecretStore {
     }
 
     func write(_ secret: String) {
-        removeSecret()
+        SecItemDelete(baseQuery() as CFDictionary)
         var query = baseQuery()
         query[kSecValueData as String] = Data(secret.utf8)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(query as CFDictionary, nil)
-    }
-
-    func removeSecret() {
-        SecItemDelete(baseQuery() as CFDictionary)
     }
 
     func canStore() -> Bool {
@@ -299,10 +284,6 @@ final class FileSecretStore: SecretStore {
 
     func write(_ secret: String) {
         try? Data(secret.utf8).write(to: fileURL, options: .atomic)
-    }
-
-    func removeSecret() {
-        try? FileManager.default.removeItem(at: fileURL)
     }
 
     func canStore() -> Bool {

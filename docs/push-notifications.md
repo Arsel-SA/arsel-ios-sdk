@@ -40,8 +40,8 @@ permission prompt. A `DENIED` device still has its contact and its events.
 
 At registration the backend returns a **device secret**, exactly once. The SDK stores it in the
 Keychain (`AfterFirstUnlockThisDeviceOnly`) and presents it as `X-Arsel-Device-Auth` on every
-authenticated call. You never touch it. A device that lost it registers again and continues under a
-new `installationId`, so read that value from the SDK instead of storing it for good.
+authenticated call. You never touch it. A device that lost it registers again and can get a new
+`installationId`, so if your server stores `Arsel.diagnostics()?.installationId`, send it again on each start.
 
 ## Permission UX
 

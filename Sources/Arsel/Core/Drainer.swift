@@ -17,8 +17,7 @@ final class Drainer {
     }
 
     enum Outcome {
-        /// Nothing left to send now. What waits for the device stays queued: asking again is not a retry
-        /// of the queue, so it never delays an event and never wakes the app.
+        /// Nothing left to send now. What waits for the device stays queued without delaying events.
         case drained
         /// Stopped on a retryable failure; `retryAfterMs` when the server said how long.
         case retryLater(retryAfterMs: Int64?)
@@ -30,22 +29,23 @@ final class Drainer {
     private let transport: Transport
     private let log: ArselLog
     private let clock: () -> Int64
-
-    // The device's own wait, apart from the one the whole queue shares. The server can refuse a
-    // registration for as long as the organization has push switched off, and events must not feel it.
-    // In memory: a new start of the app may ask once.
-    private var refusals = 0
-    private var deviceNotBeforeMs: Int64 = 0
-    private var refusedIds = Set<String>()
-    private var deviceWaits: Bool { clock() < deviceNotBeforeMs }
-
     /// Asks the core to enqueue a fresh registration (dead secret, or a device-auth
     /// request that arrived before any registration).
     var onNeedsRegistration: (() -> Void)?
-    /// The server has moved this device off the person who logged out.
+    /// The server confirmed the new anonymous ID.
     var onRebound: (() -> Void)?
+    /// A registration was confirmed; true when it brought a new secret.
+    var onRegistered: ((Bool) -> Void)?
+    var onRegistrationRefused: (() -> Void)?
+    /// An event with the current identity was accepted.
+    var onIdentityAccepted: (() -> Void)?
     /// The device came back under another installation ID.
     var onNewInstallation: (() -> Void)?
+
+    // In memory: a new start of the app may ask once.
+    private var refusedRegistration: (fingerprint: String?, untilMs: Int64)?
+    private var deviceRequestsWaitUntilMs: Int64 = 0
+    var isRegistrationRefused: Bool { refusedRegistration != nil }
 
     init(
         queue: RequestQueue,
@@ -66,51 +66,43 @@ final class Drainer {
     /// Must run on the core's serial queue — it is the only writer of queue and state.
     /// `force`: the host asked for it, so nothing waits.
     func drain(context: Context, force: Bool = false) -> Outcome {
-        if force { deviceNotBeforeMs = 0 }
+        if force {
+            refusedRegistration = nil
+            deviceRequestsWaitUntilMs = 0
+        }
         // Requests skipped this drain (device-auth with no secret yet, or a dead
         // secret). They stay queued and are NOT retried within this drain — but the
         // pass continues past them, so the registration that fixes them (enqueued
         // behind them) still goes out. Ordering yields to liveness here, exactly as
         // in the Android SDK.
         var skipped = Set<String>()
-        // The server answered a registration with 404, now or in a drain before this one: the
-        // organization has push switched off. Events name their person themselves and an opt-out has a rule
-        // of its own, so both go on. The rest waits, or it would count for whoever the server still has
-        // this device as.
-        var registrationRefused = false
+        // The server does not take the registration for now. Events go on; whatever else is queued
+        // behind it waits with it.
+        var registrationWaits = false
 
         for _ in 0..<Self.maxPasses {
             let pending = queue.snapshot()
             let now = clock()
-            let expired = pending.filter { DrainPolicy.isExpired($0, nowMs: now) }
+            // A registration with a new anonymous ID is wanted however late.
+            let rebindPending = store.current.rebindPending
+            let isExpired = { (request: QueuedRequest) in
+                !(request.kind == .register && rebindPending)
+                    && DrainPolicy.isExpired(request, nowMs: now)
+            }
+            let expired = pending.filter(isExpired)
             if !expired.isEmpty {
                 log.w("dropping \(expired.count) queued request(s) older than 7 days, unsent")
                 queue.remove(ids: Set(expired.map(\.id)))
             }
-            let live = pending.filter {
-                !DrainPolicy.isExpired($0, nowMs: now) && !skipped.contains($0.id)
-            }
+            let live = pending.filter { !isExpired($0) && !skipped.contains($0.id) }
             if live.isEmpty { return .drained }
 
             var index = 0
             while index < live.count {
                 let group = nextGroup(live, from: index)
                 index += group.count
-                if deviceWaits, refusedIds.contains(group[0].id) || isRepeatedRepair(group[0]) {
-                    if group[0].kind == .register { registrationRefused = true }
-                    skipped.formUnion(group.map(\.id))
-                    continue
-                }
-                if isAheadOfItsPerson(group[0]) {
-                    skipped.insert(group[0].id)
-                    continue
-                }
-                if group[0].kind == .unsubscribe {
-                    let late = lateOptOuts()
-                    queue.remove(ids: late)
-                    if late.contains(group[0].id) { continue }
-                }
-                if registrationRefused, group[0].kind != .event, group[0].kind != .unsubscribe {
+                if group[0].kind == .register, waits(group[0]) { registrationWaits = true }
+                if registrationWaits, !goesWithoutRegistration(group[0].kind) {
                     skipped.formUnion(group.map(\.id))
                     continue
                 }
@@ -122,9 +114,15 @@ final class Drainer {
                     // in the next pass.
                     skipped.removeAll()
                 case .skip:
-                    skipped.formUnion(group.map(\.id))
+                    let state = store.current
+                    if group[0].kind == .inAppEvent, state.isBetweenPeople {
+                        // The last person's: sent later, they would count for the next one.
+                        queue.remove(ids: Set(group.map(\.id)))
+                    } else {
+                        skipped.formUnion(group.map(\.id))
+                    }
                 case .refused:
-                    registrationRefused = true
+                    registrationWaits = true
                     skipped.formUnion(group.map(\.id))
                 case .stop(let retryAfterMs):
                     return .retryLater(retryAfterMs: retryAfterMs)
@@ -134,55 +132,113 @@ final class Drainer {
         return .drained
     }
 
-    /// An opt-out made after a logout the server has not confirmed: sent now, it would unsubscribe the
-    /// person who left. One made before the logout is theirs, and goes.
-    private func isAheadOfItsPerson(_ request: QueuedRequest) -> Bool {
+    private func goesWithoutRegistration(_ kind: QueuedKind) -> Bool {
+        kind == .event || store.current.repairing && kind != .register && kind != .unsubscribe
+    }
+
+    // MARK: Identity
+
+    private func carriesIdentity(_ event: [String: Any]) -> Bool {
         let state = store.current
-        return request.kind == .unsubscribe && state.rebindPending
-            && request.person != nil && request.person == state.anonymousId
+        return state.hasIdentity
+            && event["anonymous_id"] as? String == state.anonymousId
+            && event["external_id"] as? String == state.externalId.map { String($0.prefix(Wire.maxExternalId)) }
+            && event["email"] as? String == state.email
+            && event["phone_number"] as? String == state.phoneNumber
     }
 
-    /// The device moved on before the last person's opt-out could go, and this person has one too: sent
-    /// now, both would count for this one.
-    private func lateOptOuts() -> Set<String> {
-        let state = store.current
-        let optOuts = queue.snapshot().filter { $0.kind == .unsubscribe }
-        guard !state.rebindPending, optOuts.contains(where: { $0.person == state.anonymousId }) else { return [] }
-        return Set(optOuts.filter { $0.person != state.anonymousId }.map(\.id))
+    /// Whether an event that was not tried yet will carry it.
+    var isIdentityQueued: Bool {
+        let events = queue.snapshot().filter { $0.kind == .event }
+        let tried = events.firstIndex { $0.id == store.current.eventBatchEnd } ?? -1
+        return events.dropFirst(tried + 1).contains {
+            let body = try? JSONSerialization.jsonObject(with: Data($0.body.utf8)) as? [String: Any]
+            return body.map(carriesIdentity) ?? false
+        }
     }
 
-    /// The server refused the secrets of the last registrations too, so another one can wait. A logout
-    /// cannot: it still has to move the device.
-    private func isRepeatedRepair(_ request: QueuedRequest) -> Bool {
-        let state = store.current
-        return request.kind == .register && state.secretRefused && refusals > 1 && !state.rebindPending
+    // MARK: Recovery
+
+    private var needsNewSecret: Bool { store.current.secretRefused || secrets.read() == nil }
+
+    private var renewedRecently: Bool {
+        (0..<Self.recoveryIntervalMs).contains(clock() - store.current.renewedAtMs)
     }
 
-    /// The server refused something about this device. Only what it refused waits: a newer request has
-    /// not been tried yet.
-    private func deviceRefused(_ ids: [String]) {
-        refusals += 1
-        refusedIds.formUnion(ids)
-        deviceNotBeforeMs = clock() + RetryPolicy.backoffMs(attempt: refusals, retryAfterMs: nil)
-    }
-
-    /// Something waits for a secret, and only a registration brings one. Not asked for while one is
-    /// queued or the last one brought nothing, or every drain would cause the next.
-    private func requestRegistration() {
-        guard !deviceWaits, !queue.snapshot().contains(where: { $0.kind == .register }) else { return }
+    /// Asks for a registration when the secret is gone or refused, at most once an hour.
+    func recover() {
+        guard needsNewSecret, !renewedRecently,
+              !queue.snapshot().contains(where: { $0.kind == .register }) else { return }
         onNeedsRegistration?()
     }
 
-    /// Nil when there is none, or when the server refused it. An opt-out the server has not answered
-    /// yet is still tried with a refused one.
-    private func usableSecret(for request: QueuedRequest) -> String? {
-        let untriedOptOut = request.kind == .unsubscribe && !refusedIds.contains(request.id)
-        return store.current.secretRefused && !untriedOptOut ? nil : secrets.read()
+    func inAppAnswered(_ response: TransportResponse) {
+        if response.result == .success {
+            if store.current.secretRefused { store.mutate { $0.secretRefused = false } }
+        } else if isUnknownDevice(response) {
+            deviceRefused()
+        }
     }
+
+    private func deviceRefused() {
+        if !store.current.secretRefused {
+            log.w("device refused — registering again")
+            store.mutate { $0.secretRefused = true }
+        }
+        recover()
+    }
+
+    private func usableSecret() -> String? {
+        store.current.secretRefused || clock() < deviceRequestsWaitUntilMs ? nil : secrets.read()
+    }
+
+    private func waits(_ registration: QueuedRequest) -> Bool {
+        guard let refused = refusedRegistration else { return false }
+        return refused.fingerprint == registration.commitFingerprint && clock() < refused.untilMs
+    }
+
+    private func holdBack(_ registration: QueuedRequest) {
+        let isRecovery = needsNewSecret && store.current.isKnownToServer && !store.current.rebindPending
+        let waitMs = isRecovery
+            ? Self.recoveryIntervalMs : RetryPolicy.maxBackoffMs
+        refusedRegistration = (registration.commitFingerprint, clock() + waitMs)
+    }
+
+    /// The registration went through and brought no secret. The same one under a new installation ID
+    /// brings one. Sent after `registration`, never instead of it.
+    private func renewInstallation(url: URL, registration: [String: Any]) {
+        guard !renewedRecently else { return }
+        store.mutate { $0.renewedAtMs = clock() }
+        guard secrets.canStore() else {
+            log.e("the device secret cannot be stored — check keychainAccessGroup and its entitlement")
+            return
+        }
+        let id = UUID().uuidString.lowercased()
+        guard let body = try? JSONSerialization.data(
+            withJSONObject: registration.merging(["installationId": id]) { $1 }) else { return }
+        store.mutate {
+            $0.unconfirmedRenewal = (try? JSONSerialization.data(withJSONObject: registration))
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+        let response = transport.post(url: url, body: body, headers: [:], authenticated: false)
+        if response.result != .retryable || response.code == 404 {
+            store.mutate { $0.unconfirmedRenewal = nil }
+        }
+        guard response.result == .success, let secret = Self.deviceSecret(in: response.body) else { return }
+        secrets.write(secret)
+        store.mutate {
+            $0.installationId = id
+            $0.secretRefused = false
+        }
+        onNewInstallation?()
+        log.w("device secret was lost — registered as a new installation")
+    }
+
+    private static let recoveryIntervalMs: Int64 = 60 * 60 * 1000
 
     /// Consecutive events batch together (one `{events: [...]}` request), and so do
     /// consecutive engagements. Runs never cross a request of another kind — batching
-    /// across one would reorder the queue.
+    /// across one would reorder the queue. An event batch that was tried before ends where it did.
     private func nextGroup(_ live: [QueuedRequest], from index: Int) -> [QueuedRequest] {
         let head = live[index]
         guard head.kind == .event || head.kind == .engagement || head.kind == .inAppEvent else {
@@ -192,6 +248,7 @@ final class Drainer {
         var group = [head]
         var next = index + 1
         while next < live.count, live[next].kind == head.kind, group.count < cap {
+            if head.kind == .event, group[group.count - 1].id == store.current.eventBatchEnd { break }
             group.append(live[next])
             next += 1
         }
@@ -212,8 +269,7 @@ final class Drainer {
 
     private func send(group: [QueuedRequest], context: Context) -> SendResult {
         let kind = group[0].kind
-        // Read at send time: the device may have come back as a new installation since the request
-        // was queued, or earlier in this drain.
+        // Read at send time: it may have changed since the request was queued.
         let installationId = store.current.installationId ?? context.installationId
         let items = group.compactMap { request -> [String: Any]? in
             guard let data = request.body.data(using: .utf8),
@@ -241,14 +297,17 @@ final class Drainer {
             // Deterministic per batch: an identical batch resent after a timeout
             // carries the same key and dedupes inside the backend's window.
             headers[Wire.idempotencyKeyHeader] = Self.batchKey(group)
+            // On disk before it is sent: the app may end before the answer.
+            let end = group[group.count - 1].id
+            if store.current.eventBatchEnd != end { store.mutate { $0.eventBatchEnd = end } }
         case .engagement:
             path = Wire.engagementsPath(clientKey: context.clientKey)
             payload = PushBodies.engagements(installationId: installationId, events: items)
-            guard let secret = usableSecret(for: group[0]) else {
+            guard let secret = usableSecret() else {
                 // Nothing to authenticate with yet; only a registration mints one.
                 // Keep it queued, make sure a registration is on its way, and let
                 // the pass continue so that registration can actually be sent.
-                requestRegistration()
+                recover()
                 return .skip
             }
             headers[Wire.deviceAuthHeader] = secret
@@ -256,8 +315,8 @@ final class Drainer {
         case .inAppEvent:
             path = Wire.inAppEventsPath(clientKey: context.clientKey)
             payload = ["installationId": installationId, "events": items]
-            guard let secret = usableSecret(for: group[0]) else {
-                requestRegistration()
+            guard let secret = usableSecret() else {
+                recover()
                 return .skip
             }
             headers[Wire.deviceAuthHeader] = secret
@@ -271,8 +330,8 @@ final class Drainer {
                 ? Wire.statePath(clientKey: context.clientKey)
                 : Wire.unsubscribePath(clientKey: context.clientKey)
             payload = items[0].merging(["installationId": installationId]) { $1 }
-            guard let secret = usableSecret(for: group[0]) else {
-                requestRegistration()
+            guard let secret = usableSecret() else {
+                recover()
                 return .skip
             }
             headers[Wire.deviceAuthHeader] = secret
@@ -285,50 +344,56 @@ final class Drainer {
             return .sent
         }
 
-        let response = transport.post(url: url, body: body, headers: headers, authenticated: authenticated)
+        var refusal: TransportResponse?
+        if kind == .register, let unconfirmed = store.current.unconfirmedRenewal {
+            let first = transport.post(url: url, body: Data(unconfirmed.utf8), headers: [:], authenticated: false)
+            if first.result == .success || first.result == .permanent {
+                store.mutate { $0.unconfirmedRenewal = nil }
+            }
+            // Counts as the answer to this one, which waits for it.
+            if first.result != .success { refusal = first }
+        }
+        let response = refusal
+            ?? transport.post(url: url, body: body, headers: headers, authenticated: authenticated)
         recordOutcome(path: path, response: response)
 
         switch response.result {
         case .success:
             queue.remove(ids: Set(group.map(\.id)))
             if kind == .register {
+                refusedRegistration = nil
+                let renewedFrom = store.current.installationId
                 applyConfirmedRegistration(group[0], sent: payload, responseBody: response.body)
                 if needsNewSecret { renewInstallation(url: url, registration: payload) }
-                if needsNewSecret {
-                    // What waits for a secret would only ask for another registration.
-                    deviceRefused([])
-                    return .sent
-                }
-                deviceNotBeforeMs = 0
-                refusedIds.removeAll()
-                return .sentRegistration
+                onRegistered?(
+                    Self.deviceSecret(in: response.body) != nil || store.current.installationId != renewedFrom)
+                return needsNewSecret ? .sent : .sentRegistration
             }
-            if authenticated { refusals = 0 }
+            if kind == .event, items.contains(where: carriesIdentity) { onIdentityAccepted?() }
             return .sent
         case .permanent:
             if kind == .event { reportPermanentDrop(items, code: response.code) }
-            if kind == .register { deviceRefused([]) }
+            if kind == .register {
+                holdBack(group[0])
+                // Stays, so that what is behind it goes on waiting.
+                if store.current.rebindPending {
+                    onRegistrationRefused?()
+                    return .refused
+                }
+            }
             queue.remove(ids: Set(group.map(\.id)))
             return .sent
         case .reauth:
-            let first = refusals == 0
-            deviceRefused(group.map(\.id))
             if isUnknownDevice(response) {
-                // The secret stays until another one is in hand: the server never repeats it.
-                log.w("device refused — registering again")
-                store.mutate {
-                    $0.registeredOnce = $0.isKnownToServer
-                    $0.secretRefused = true
-                    $0.lastRegisteredFingerprint = nil
-                }
-                // At once the first time. A server that refuses every secret it gives is asked at the
-                // pace of the device's own wait.
-                if first { onNeedsRegistration?() }
+                deviceRefused()
+            } else {
+                deviceRequestsWaitUntilMs = clock() + RetryPolicy.maxBackoffMs
             }
             return .skip
         case .retryable:
             if kind == .register, response.code == 404 {
-                deviceRefused(group.map(\.id))
+                holdBack(group[0])
+                onRegistrationRefused?()
                 return .refused
             }
             return .stop(retryAfterMs: response.retryAfterMs)
@@ -350,8 +415,20 @@ final class Drainer {
                 $0.lastRegisteredFingerprint = fingerprint
             }
             $0.registeredOnce = true
-            if secret != nil { $0.secretRefused = false }
-            if rebound { $0.rebindPending = false }
+            if $0.hasIdentity {
+                // Wanted after every registration.
+                $0.identifyPending = true
+                $0.inAppRefetchAtMs = -1
+            }
+            if secret != nil {
+                $0.secretRefused = false
+                // A second secret counts as a recovery.
+                if before.isKnownToServer { $0.renewedAtMs = clock() }
+            }
+            if rebound {
+                $0.rebindPending = false
+                $0.repairing = false
+            }
         }
         if rebound { onRebound?() }
     }
@@ -362,39 +439,6 @@ final class Drainer {
               let secret = parsed["deviceSecret"] as? String, !secret.isEmpty else { return nil }
         return secret
     }
-
-    private var needsNewSecret: Bool { store.current.secretRefused || secrets.read() == nil }
-
-    /// The registration went through and brought no secret: the server knows this installation, and
-    /// gives a secret only to one it does not. The same registration under a new ID gets one. The
-    /// server moves the push token along and keeps an opt-out.
-    ///
-    /// Sent after `registration`, never instead of it: the server puts a new installation on the
-    /// contact that already holds its push token, so without that step a device that logged out
-    /// would return to the previous person.
-    private func renewInstallation(url: URL, registration: [String: Any]) {
-        guard !(0..<Self.renewIntervalMs).contains(clock() - store.current.renewedAtMs) else { return }
-        guard secrets.canStore() else {
-            // The new secret would be lost like this one, and every attempt would leave an installation.
-            log.e("the device secret cannot be stored — check keychainAccessGroup and its entitlement")
-            return
-        }
-        let id = UUID().uuidString.lowercased()
-        guard let body = try? JSONSerialization.data(
-            withJSONObject: registration.merging(["installationId": id]) { $1 }) else { return }
-        let response = transport.post(url: url, body: body, headers: [:], authenticated: false)
-        guard response.result == .success, let secret = Self.deviceSecret(in: response.body) else { return }
-        secrets.write(secret)
-        store.mutate {
-            $0.installationId = id
-            $0.renewedAtMs = clock()
-            $0.secretRefused = false
-        }
-        onNewInstallation?()
-        log.w("device secret was lost — registered as a new installation")
-    }
-
-    private static let renewIntervalMs: Int64 = 60 * 60 * 1000
 
     /// A permanent rejection is dropped, but a drop that takes identifiers with it
     /// must not be silent — one bad identifier would otherwise 400 every subsequent

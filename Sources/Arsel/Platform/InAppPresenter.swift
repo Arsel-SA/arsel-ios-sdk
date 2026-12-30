@@ -17,6 +17,7 @@ final class InAppPresenter {
     private var window: UIWindow?
     private var shownAtMs: Int64 = 0
     private var current: InAppMessage?
+    private var delayed: DispatchWorkItem?
 
     init(core: ArselCore) {
         self.core = core
@@ -28,19 +29,23 @@ final class InAppPresenter {
     /// rather than an actor annotation because `MainActor.assumeIsolated` needs iOS 17 and this
     /// package ships to 15.
     func present(_ message: InAppMessage) {
-        guard let audience = core?.inApp.audience else { return }
         let delay = max(0, message.delaySeconds)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay)) { [weak self] in
-            self?.show(message, audience: audience)
+        DispatchQueue.main.async { [weak self] in
+            let work = DispatchWorkItem { [weak self] in self?.show(message) }
+            self?.delayed = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay), execute: work)
         }
     }
 
-    private func show(_ message: InAppMessage, audience: Int) {
-        // Chosen for somebody who logged out during the delay.
-        guard core?.inApp.isCurrent(audience) == true else {
-            core?.releaseInAppSlot()
-            return
+    /// The message was for somebody else.
+    func closeForNextPerson() {
+        DispatchQueue.main.async { [weak self] in
+            self?.delayed?.cancel()
+            self?.close(reportDismiss: false)
         }
+    }
+
+    private func show(_ message: InAppMessage) {
         // Already showing something, or the app left the foreground during the delay window.
         // Abandoned silently: no beacon and no counter, because a message nobody saw is not an
         // impression and recording one corrupts every rate in the channel.
@@ -73,11 +78,6 @@ final class InAppPresenter {
         shownAtMs = Int64(Date().timeIntervalSince1970 * 1000)
         // Reported once the view is actually on screen, never at build time.
         core?.recordInAppImpression(message, triggerEventName: message.triggerEventName)
-    }
-
-    /// The person changed. No dismissal is reported: it would count for the next one.
-    func closeForNextPerson() {
-        DispatchQueue.main.async { [weak self] in self?.close(reportDismiss: false) }
     }
 
     private func handle(_ button: InAppButton, for message: InAppMessage) {

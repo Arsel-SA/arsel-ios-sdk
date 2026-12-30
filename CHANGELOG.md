@@ -7,61 +7,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
-### Breaking changes
+### Behaviour changes
 
-No public function changed, so existing code builds as it is. These change what a call does. The backend
-stays compatible with every released SDK version, so nobody has to update.
+No public function changed, so existing code builds as it is.
 
-- **`identify()` with a different `externalId` now does a `reset()` first,** which gives a new anonymous ID
-  and drops the stored email and phone number.
-  It also ends the open session, so the next return to the app starts a new one and can trigger "app
-  open" messages.
-  *What to do:* pass the email and phone number again if they still apply, and do not keep the anonymous
-  ID across logins.
-- **An in-app message on screen closes when the person changes.** No dismissal is reported for it.
-  *What to do:* nothing, unless you call `reset()` or `identify()` while a message you need is open.
-- **After a logout, in-app messages wait until the server confirms it.** Without a connection, or while push
-  is switched off for the organization, none show.
-  *What to do:* nothing, unless your app expects a message right after `reset()`. Do not rely on that.
-- **The installation ID can change,** when the device lost its device secret and registers again.
-  *What to do:* read it from the SDK when you need it instead of storing it for good.
-- **A blank identifier counts as not given.** A blank `externalId` used to be stored.
-  *What to do:* call `reset()` to log somebody out, not `identify()` with an empty ID.
+- **`identify()` with a different `externalId` does a `reset()` first.** The anonymous ID changes and the
+  stored email and phone number are dropped. No `arsel.session_end` is sent for the open session.
+  *To upgrade:* pass the email and phone number again if they still apply.
+- **A signed-in device gets a new anonymous ID once, on the first start after the update.** The SDK sends
+  the stored identity again by itself, so expect one more `arsel.identify` event per device.
+  *To upgrade:* read `Arsel.anonymousId` when you need it instead of storing it.
+- **`arsel.identify` can also follow a registration,** for example after an app update or a new push token.
+- **The installation ID can change** when a device lost its secret and registers again.
+  *To upgrade:* if your server stores it, send `Arsel.diagnostics()?.installationId` again on each start.
+- **After the update, a `reset()` or a change of person, in-app messages wait until the server confirms the
+  new anonymous ID.** If it refuses the registration, they stay off after a `reset()` or change of person.
+  An "app open" message can be missed on the first start after the update.
+- **`reset()` and a change of person close the open in-app message.** No dismissal is reported.
+  Clicks and answers of the last person that could not be sent by then can be dropped.
+- **A blank identifier counts as not given.** Call `reset()` to log somebody out.
 
 ### Fixed
 
-- **One unreadable entry lost the whole list.** A queued request left by a newer SDK version emptied
-  the queue, and one malformed element in the in-app answer hid every message. Each now costs only
-  itself.
-- **After a logout, the last person's in-app messages could still appear.** `reset()` now removes
-  them from the device. Events tracked until the server confirms are kept and sent as usual.
-- **`identify()` with another `externalId` left the device on the previous person's contact.** The
-  first login of an anonymous user still keeps the anonymous ID, so their history merges as before.
-- **A logout after `optOut()` did not move the device to the new anonymous contact.** It does now,
-  and the opt-out stays in force. A device that 1.4.1 left with the last person this way moves on the
-  first start after the update.
-- **A logout or login was lost when the app ended while a slow request was running.** The next start still
-  had the last person signed in, or nobody. `reset()` and the `externalId` given to `identify()` are now on
-  disk when the call returns.
-- **Reading `Arsel.anonymousId` could block the caller for as long as a request took.** It now
-  answers at once, and still returns the new ID right after `reset()`.
-- **A device that lost its device secret could never report again until a reinstall.** It now comes
-  back with its push token, and an opt-out made meanwhile reaches the
-  server. A route the server does not have no longer costs the device its secret either. If the Keychain cannot
-  store a secret, for example because of a wrong `keychainAccessGroup`, the device keeps its
-  installation ID and the SDK logs an error.
-- **An opt-out made offline was lost when the next person opted out too.** The second one replaced it. Both
-  now go out, each for the person who made it. If the server has already moved the device to the next
-  person, only the second one does.
-- **Events waited while the organization had push switched off.** The server then refuses the device's
-  registration, and everything behind it in the queue stayed there until it was dropped after seven
-  days. Events and an opt-out now go out regardless, at their usual pace. Only an opt-out made after a
-  logout waits until the server has taken the logout, or it would unsubscribe the person who left. The
-  registration is tried again when the app is used, after a wait of its own of up to 7.5 minutes.
-- **An opt-out could be lost.** Made before the first registration had gone through, it was never sent
-  and the device was registered anyway; made offline, it was dropped after seven days. It is now sent
-  after the registration and stays queued until it is delivered. While it cannot be sent it delays
-  nothing else and does not wake the app. An opt-out that 1.4.1 or earlier had refused goes out too.
+- Signing in as somebody else without a `reset()` left the device registered for the previous person. Devices already in that state are corrected once after the update.
+- An opt-out right after a `reset()` was never sent. It goes out after the update.
+- A `reset()` after `optOut()` did not reach the server. The opt-out stays in force.
+- A device whose secret was lost or refused could not report again until a reinstall. It now recovers by
+  itself, also from a refused in-app fetch. It takes a new installation ID at most once an hour.
+- An opt-out that could not be sent for seven days was dropped. It now stays queued.
+- A failed event batch is resent unchanged with the same idempotency key, also after a restart. The
+  server recognises the repeat for 24 hours.
+- Events no longer wait behind a registration the server refuses with a 404.
 
 ## [1.4.1] — 2026-12-13
 
