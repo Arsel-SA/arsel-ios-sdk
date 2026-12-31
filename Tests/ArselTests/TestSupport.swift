@@ -204,6 +204,11 @@ final class TestDevice {
             change(core)
             try FileManager.default.copyItem(at: directory, to: left)
         }
+        launch(from: left)
+    }
+
+    /// Starts again from a copy of the files.
+    func launch(from left: URL) {
         directory = left
         // The app that ended has gone on in this test.
         backend.forgetRequests()
@@ -243,7 +248,12 @@ final class InMemorySecretStore: SecretStore {
     /// As a Keychain with a wrong access group: every write is lost.
     var losesWrites = false
     func read() -> String? { secret }
-    func write(_ value: String) { if !losesWrites { secret = value } }
+    /// Called after a write.
+    var onWrite: (() -> Void)?
+    func write(_ value: String) {
+        if !losesWrites { secret = value }
+        onWrite?()
+    }
     func canStore() -> Bool { !losesWrites }
 }
 

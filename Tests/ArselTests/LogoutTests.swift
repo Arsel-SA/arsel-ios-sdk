@@ -217,6 +217,70 @@ final class LogoutTests: XCTestCase {
         }
     }
 
+    /// The app ended after the logout was saved and before the registration for it was queued.
+    func testAnOptOutStaysWithWhoMadeItWhenOnlyTheLogoutWasSaved() {
+        for isByNextPerson in [false, true] {
+            for hasOldRegistration in [false, true] {
+                startOver()
+                signInA()
+                let ofA = device.core.anonymousId
+                if hasOldRegistration {
+                    device.backend.isDown = true
+                    device.core.setPushToken("bb", vendor: .apns)
+                    device.run()
+                    device.backend.isDown = false
+                }
+                StateStore(directory: device.directory, log: quietLog).mutate {
+                    $0.forgetPerson(newAnonymousId: "next")
+                    $0.optOutsBy = [isByNextPerson ? "next" : ofA]
+                }
+                device.backend.forgetRequests()
+                device.nowMs += 10 * 60 * 1000
+                device.launch()
+                device.open()
+                let label = "next: \(isByNextPerson), old registration: \(hasOldRegistration)"
+                XCTAssertEqual(
+                    pushCalls, isByNextPerson ? ["subscriptions", "unsubscribe"] : ["unsubscribe", "subscriptions"], label)
+                XCTAssertEqual(device.backend.registrations.map { $0["anonymousId"] as? String }, ["next"], label)
+                XCTAssertTrue(device.core.diagnostics().optedOut)
+                XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+            }
+        }
+    }
+
+    /// The app ended between the answer to the first registration and the note of it.
+    func testAnOptOutAfterAKillAtTheFirstAnswerReachesTheServer() throws {
+        device = TestDevice()
+        device.launch()
+        let left = tempDirectory().appendingPathComponent("left")
+        device.secrets.onWrite = { [device] in try? FileManager.default.copyItem(at: device!.directory, to: left) }
+        device.core.setPushToken("aa", vendor: .apns)
+        device.run()
+        device.secrets.onWrite = nil
+        let id = device.installationId
+
+        device.launch(from: left)
+        device.core.optOut()
+        device.open()
+        XCTAssertEqual(pushCalls, ["subscriptions", "unsubscribe"], "registered twice, which changes nothing")
+        XCTAssertEqual(device.installationId, id)
+        XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+    }
+
+    func testAnOptOutIsNotedOnlyOnceItsRequestIsSaved() {
+        var early = 0
+        device.onClock = { [device] in
+            let queue = try? String(contentsOf: device!.directory.appendingPathComponent("queue.json"), encoding: .utf8)
+            if device!.state.optedOut, queue?.contains("\"unsubscribe\"") != true { early += 1 }
+        }
+        device.backend.isDown = true
+        device.core.optOut()
+        device.run()
+        device.onClock = nil
+        XCTAssertTrue(device.state.optedOut)
+        XCTAssertEqual(early, 0)
+    }
+
     func testAnOptOutBeforeTheFirstAnswerOutlivesALogoutAndAKill() throws {
         device = TestDevice()
         device.launch()

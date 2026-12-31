@@ -120,7 +120,8 @@ final class PushController {
     /// register for this installation will not undo it. Distinct from `reset()`,
     /// which never touches push.
     func optOut() {
-        store.mutate { $0.optedOut = true }
+        // Last: the opt-out counts as made once its request is saved.
+        defer { store.mutate { $0.optedOut = true } }
         // A queued registration may have reached the server without an answer.
         guard store.current.isKnownToServer || isQueued(.register) else {
             log.i("push opt-out recorded locally — this device never completed a registration, nothing to revoke")
