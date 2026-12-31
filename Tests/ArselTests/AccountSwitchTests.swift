@@ -214,9 +214,26 @@ final class AccountSwitchTests: XCTestCase {
         device.backend.rejectedAnonymousId = device.core.anonymousId
         device.core.identify(externalId: "B")
         device.run()
+        assertIdentityFollowsTheRegistration("B")
+    }
+
+    func testARejectedSettlingIsRepeatedUntilTheNextRegistrationWentThrough() {
+        signInA()
+        let ofA = device.core.anonymousId
+        device.secrets.secret = nil
+        device.backend.losesInstallationAnswers = true
+        device.open()
+        device.backend.losesInstallationAnswers = false
+        device.backend.rejectsRegistration = true
+        device.core.reset()
+        device.run()
+        device.backend.rejectsRegistration = false
+        let before = device.backend.registrations.count
         device.nowMs += 60 * 60 * 1000
         device.open()
-        assertIdentityFollowsTheRegistration("B")
+        XCTAssertEqual(
+            device.backend.registrations.dropFirst(before).prefix(2).map { $0["anonymousId"] as? String },
+            [ofA, device.core.anonymousId])
     }
 
     func testAFailedSettlingHoldsTheNextRegistrationBack() {

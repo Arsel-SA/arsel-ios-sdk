@@ -360,11 +360,8 @@ final class Drainer {
         var refusal: TransportResponse?
         if kind == .register, let unconfirmed = store.current.unconfirmedRenewal {
             let first = transport.post(url: url, body: Data(unconfirmed.utf8), headers: [:], authenticated: false)
-            if first.result == .success || first.result == .permanent {
-                store.mutate { $0.unconfirmedRenewal = nil }
-            }
-            // Counts as the answer to this one, which waits for it.
-            if first.result != .success { refusal = first }
+            // Counts as the answer to this one, which waits for it. One rejected for good must not block it.
+            if first.result != .success && first.result != .permanent { refusal = first }
         }
         let response = refusal
             ?? transport.post(url: url, body: body, headers: headers, authenticated: authenticated)
@@ -432,6 +429,7 @@ final class Drainer {
         _ fingerprint: String?, url: URL, sent: [String: Any], body: Data?
     ) -> SendResult {
         let wasReady = isReady
+        store.mutate { $0.unconfirmedRenewal = nil }
         let renewedFrom = store.current.installationId
         applyConfirmedRegistration(fingerprint, sent: sent, responseBody: body)
         if needsNewSecret { renewInstallation(url: url, registration: sent) }
