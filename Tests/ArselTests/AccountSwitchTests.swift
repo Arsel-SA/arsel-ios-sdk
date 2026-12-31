@@ -176,6 +176,18 @@ final class AccountSwitchTests: XCTestCase {
         }
     }
 
+    func testInAppMessagesAreLoadedAgainWhenAnExternalIdFollowsAnEmail() {
+        device.launchRegistered()
+        device.core.identify(email: "a@example.test")
+        device.open()
+        device.wait()
+        device.backend.catalogueName = "2"
+        device.core.identify(externalId: "A")
+        device.run()
+        device.wait()
+        XCTAssertEqual(device.cachedCatalogue, "v-2")
+    }
+
     /// The server took the new installation and its answer was lost, then somebody else signs in.
     func testALostAnswerToANewInstallationIsSettledBeforeTheNextPersonRegisters() {
         for restarts in [false, true] {

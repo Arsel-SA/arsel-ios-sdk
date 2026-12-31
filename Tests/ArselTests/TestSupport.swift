@@ -253,6 +253,8 @@ final class TestDevice {
     let backend = FakeBackend()
     let secrets = InMemorySecretStore()
     var nowMs: Int64 = 1_796_000_000_000
+    /// Called whenever the SDK reads the time.
+    var onClock: (() -> Void)?
     var appVersion = "1"
     private var wakeUps: [(DispatchQueue, () -> Void)] = []
     private(set) var core: ArselCore!
@@ -269,7 +271,8 @@ final class TestDevice {
         core = ArselCore(
             config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test", logLevel: .none),
             directory: directory, transport: backend, secrets: secrets,
-            clock: { self.nowMs }, deviceSnapshot: { DeviceSnapshot(appVersion: self.appVersion) },
+            clock: { self.onClock?(); return self.nowMs },
+            deviceSnapshot: { DeviceSnapshot(appVersion: self.appVersion) },
             wakeUp: { queue, _, work in self.wakeUps.append((queue, work)) })
     }
 

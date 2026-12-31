@@ -133,6 +133,20 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, device.core.anonymousId)
     }
 
+    func testAnOptOutBehindAnUnsentRegistrationStaysTheLastPersonsAfterAKill() throws {
+        device.backend.isDown = true
+        device.core.setPushToken("bb", vendor: .apns)
+        device.core.optOut()
+        device.run()
+        device.nowMs += 10 * 60 * 1000
+        try device.launchAfterAKill(whileWaitingFor: "/push/subscriptions") { $0.reset() }
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertEqual(pushCalls, ["unsubscribe", "subscriptions"])
+        XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, device.core.anonymousId)
+    }
+
     func testAMessageForTheLastPersonIsClosedAtOnceAndNoneFollows() {
         for change in [{ $0.reset() }, { $0.identify(externalId: "B") }] as [(ArselCore) -> Void] {
             startOver()
@@ -194,6 +208,28 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(pushCalls.filter { $0 == "unsubscribe" }.count, 1)
         XCTAssertEqual(pushCalls.last, "unsubscribe")
         XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+    }
+
+    /// The app may end at any moment while the opt-out moves behind the registration.
+    func testAnOptOutThatIsMadeAgainNeverLeavesTheDisk() throws {
+        device.secrets.secret = nil
+        device.backend.isDown = true
+        device.core.optOut()
+        device.core.reset()
+        device.run()
+        device.backend.isDown = false
+        device.nowMs += 10 * 60 * 1000
+        let queue = device.directory.appendingPathComponent("queue.json")
+        var isSent = false, missing = 0
+        device.backend.onRequest = { if $0.hasSuffix("/unsubscribe") { isSent = true } }
+        device.onClock = {
+            let saved = (try? String(contentsOf: queue, encoding: .utf8)) ?? ""
+            if !isSent, !saved.contains("\"unsubscribe\"") { missing += 1 }
+        }
+        device.open()
+        device.onClock = nil
+        XCTAssertTrue(isSent)
+        XCTAssertEqual(missing, 0)
     }
 
     /// The answer to the registration was lost.
