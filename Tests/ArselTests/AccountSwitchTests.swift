@@ -258,7 +258,7 @@ final class AccountSwitchTests: XCTestCase {
         let attempts = device.backend.attempts("/push/subscriptions")
         device.core.identify(externalId: "B")
         device.run()
-        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), attempts + 1)
+        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), attempts + 2, "with and without its token")
         device.backend.refusesRegistration = false
         device.nowMs += 5 * 60 * 1000
         device.open()
@@ -567,7 +567,7 @@ final class AccountSwitchTests: XCTestCase {
         let optedOut = Self.signedIn.replacingOccurrences(of: #""installReported""#, with: #""optedOut":true,"installReported""#)
         let loggedOut = optedOut.replacingOccurrences(of: #""externalId":"Y","email":"y@example.test","#, with: "")
         for (state, registers) in [
-            (optedOut, 1), (loggedOut, 0),
+            (optedOut, 1), (loggedOut, 1),
             (loggedOut.replacingOccurrences(of: #""lastRegisteredFingerprint":"f","#, with: ""), 1),
         ] {
             try upgrade(state)

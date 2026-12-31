@@ -25,7 +25,23 @@ No public function changed, so existing code builds as it is.
   An "app open" message can be missed on the first start after the update.
 - **`reset()` and a change of person close the open in-app message.** No dismissal is reported.
   Clicks and answers of the last person that could not be sent by then can be dropped.
+- **A device without a push token now registers,** and so does one whose user opted out before a
+  registration was queued, which keeps its token on the phone. In-app messages can then reach people without
+  push. A device that is registered already registers once more after the update.
+  *To upgrade:* check your App Store privacy answers.
+- **If your server links devices with `POST /v1/push/devices`** and the app never calls `identify()`, any
+  later registration can undo the link.
+  *To upgrade:* call `identify()` in the app, or send the installation ID to your server on each start and
+  link it again.
 - **A blank identifier counts as not given.** Call `reset()` to log somebody out.
+
+### Added
+
+- **Inbox:** saved message cards for a screen your app draws. `Arsel.inbox` has the list and the unread
+  count, `refresh()`, `markViewed`, `markRead`, `markClicked`, `delete` and a listener. It works offline and
+  without push, permission or login, and `reset()` empties it. See [docs/inbox.md](docs/inbox.md).
+- While push is switched off for the organization, the device registers without its push token, and with it
+  once push is on.
 
 ### Fixed
 

@@ -15,6 +15,8 @@ let package = Package(
         // stay tiny and must not drag the full SDK (see the target's ExtensionWire.swift).
         .target(name: "ArselNotificationExtension"),
         .testTarget(name: "ArselTests", dependencies: ["Arsel"]),
-        .testTarget(name: "ArselNotificationExtensionTests", dependencies: ["ArselNotificationExtension"]),
+        // Both products: what they share is written twice, and the tests hold the copies together.
+        .testTarget(
+            name: "ArselNotificationExtensionTests", dependencies: ["ArselNotificationExtension", "Arsel"]),
     ]
 )

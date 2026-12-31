@@ -38,6 +38,7 @@ notifications still has a contact and a behavioural history. Only delivery needs
 | **[Quickstart](docs/quickstart.md)** | Install, initialize, and verify. Start here. |
 | **[Identity](docs/identity.md)** | Anonymous → identified, the identifier ladder, merges, `reset()` vs `optOut()`. |
 | **[Push notifications](docs/push-notifications.md)** | Tokens, permission UX, delegate wiring, rich push, engagements. |
+| **[Inbox](docs/inbox.md)** | Saved message cards: the list, the badge, reads and deletes, your own screen. |
 | **[API reference](docs/api-reference.md)** | Every method: signature, arguments, threading, and the cross-SDK parity table. |
 | **[Changelog](CHANGELOG.md)** | Release notes. |
 
@@ -78,6 +79,10 @@ Arsel.track("product.viewed", properties: ["sku": "A-1023"])
 
 // On login. Everything tracked beforehand merges onto this contact.
 Arsel.identify(externalId: user.id)
+
+// Saved message cards, for a screen you draw yourself.
+let inbox = Arsel.inbox.snapshot
+badge.text = "\(inbox.unreadCount)"
 
 // On logout — new anonymous identity; the device stays subscribed.
 Arsel.reset()

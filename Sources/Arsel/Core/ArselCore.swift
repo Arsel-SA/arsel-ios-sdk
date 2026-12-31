@@ -22,6 +22,11 @@ final class ArselCore {
     private let alreadyInstalled: Bool
     let push: PushController
     let inApp: InAppController
+    private let inboxEngine: InboxEngine
+    let inbox: ArselInbox
+    private let onMain: (@escaping () -> Void) -> Void
+    private let refreshLock = NSLock()
+    private var refreshCalls: [String: [(Bool) -> Void]] = [:]
 
     /// Keeps logouts and logins in the same order on disk and on the serial queue.
     private let personLock = NSLock()
@@ -34,18 +39,22 @@ final class ArselCore {
     init(
         config: ArselConfig,
         directory: URL,
+        inbox: ArselInbox = ArselInbox(),
         transport: Transport? = nil,
         secrets: SecretStore? = nil,
         clock: @escaping () -> Int64 = nowMillis,
         deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
         wakeUp: @escaping (DispatchQueue, Int64, @escaping () -> Void) -> Void = { queue, waitMs, work in
             queue.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs)), execute: work)
-        }
+        },
+        onMain: @escaping (@escaping () -> Void) -> Void = { work in DispatchQueue.main.async(execute: work) }
     ) {
         let log = ArselLog(level: config.logLevel)
         self.log = log
         self.clock = clock
         self.wakeUp = wakeUp
+        self.onMain = onMain
+        self.inbox = inbox
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
@@ -115,6 +124,29 @@ final class ArselCore {
             },
             log: log,
             clock: clock)
+        let secretsRef = self.secrets
+        let serialRef = serial
+        self.inboxEngine = InboxEngine(
+            directory: directory,
+            owner: store.anonymousIdOrCreate(),
+            transport: http,
+            access: {
+                let state = storeRef.current
+                guard state.isRegisteredAsCurrentPerson, !state.secretRefused, let secret = secretsRef.read(),
+                      let installationId = state.installationId, let anonymousId = state.anonymousId else { return nil }
+                return InboxEngine.Access(
+                    baseUrl: baseUrl, clientKey: clientKey, installationId: installationId, secret: secret,
+                    anonymousId: anonymousId, externalId: state.externalId)
+            },
+            log: log,
+            clock: clock,
+            wakeUp: { waitMs, work in wakeUp(serialRef, waitMs, work) },
+            onMain: onMain)
+        inbox.start(engine: inboxEngine, refresh: { [weak self] done in
+            guard let self else { return done(false) }
+            self.refreshInbox(done)
+        })
+        inboxEngine.onDeviceNotFound = { [weak self] in self?.drainer.deviceRefused() }
         // Wired here rather than at a later call site: the cold-start session fires from
         // `Arsel.initialize` before any host code runs, so an observer attached afterwards would
         // miss the first `arsel.session_start` of every launch — which is the app-open trigger.
@@ -139,6 +171,7 @@ final class ArselCore {
         drainer.onRegistered = { [weak self] in self?.registered(withNewSecret: $0) }
         drainer.onRegistrationRefused = { [weak self] in self?.inApp.scheduleRefresh?() }
         drainer.onIdentityAccepted = { [weak self] in self?.identityAccepted() }
+        drainer.onReady = { [weak self] in self?.reloadInbox() }
         drainer.onNewInstallation = { [weak self] in self?.mirrorExtensionContext() }
         inApp.isChangingPerson = { storeRef.isChangingPerson }
         inApp.isRefetchDue = { storeRef.current.inAppRefetchAtMs > 0 && storeRef.current.inAppRefetchAtMs <= clock() }
@@ -147,7 +180,7 @@ final class ArselCore {
             if response.result == .success, self.inApp.isRefetchDue() {
                 self.store.mutate { $0.inAppRefetchAtMs = 0 }
             }
-            self.drainer.inAppAnswered(response)
+            self.drainer.deviceAnswered(response)
         }
         mirrorExtensionContext()
         let optOutsLeft = Set(store.current.optOutsBy), current = store.current.anonymousId
@@ -217,6 +250,7 @@ final class ArselCore {
                 self.log.w("identify() needs at least one of externalId, email or phoneNumber")
                 return
             }
+            let sendLeftBehind = newAnonymousId.map { _ in self.inboxEngine.leftBehindSender() }
             self.store.mutate { state in
                 if let newAnonymousId { state.forgetPerson(newAnonymousId: newAnonymousId) }
                 state.logIn(externalId)
@@ -224,6 +258,7 @@ final class ArselCore {
                 if let phone { state.phoneNumber = phone }
             }
             if newAnonymousId != nil { self.dropLastPerson() }
+            sendLeftBehind?()
             self.push.registerIfNeeded()
             // Sent immediately rather than on the next track(): the merge is what
             // the caller asked for.
@@ -240,8 +275,10 @@ final class ArselCore {
         defer { personLock.unlock() }
         guard let newAnonymousId = nameNextPerson(nil) else { return }
         serial.async {
+            let sendLeftBehind = self.inboxEngine.leftBehindSender()
             self.store.mutate { $0.forgetPerson(newAnonymousId: newAnonymousId) }
             self.dropLastPerson()
+            sendLeftBehind()
             self.push.registerIfNeeded()
             self.log.i("identity reset")
         }
@@ -250,7 +287,10 @@ final class ArselCore {
     /// On the caller's thread, holding `personLock`. Returns the new anonymous ID of another person.
     private func nameNextPerson(_ externalId: String?) -> String? {
         let newAnonymousId = store.name(externalId)
-        if newAnonymousId != nil { inApp.closeShown?() }
+        if let newAnonymousId {
+            inApp.closeShown?()
+            inboxEngine.changeOwner(to: newAnonymousId)
+        }
         return newAnonymousId
     }
 
@@ -296,7 +336,10 @@ final class ArselCore {
     private func scheduleRefetch() {
         // Past the due time, as the two clocks can differ a little.
         let waitMs = max(0, store.current.inAppRefetchAtMs - clock()) + 500
-        wakeUp(serial, min(waitMs, Self.refetchDelayMs + 500)) { [weak self] in self?.inApp.refresh() }
+        wakeUp(serial, min(waitMs, Self.refetchDelayMs + 500)) { [weak self] in
+            self?.inApp.refresh()
+            self?.reloadInbox()
+        }
     }
 
     private static let refetchDelayMs: Int64 = 5_000
@@ -349,6 +392,82 @@ final class ArselCore {
             self.sessions.onForeground()
             self.inApp.refresh()
             self.scheduleDrainLocked()
+            // A card may have expired meanwhile.
+            self.inboxEngine.announce()
+            self.runInboxOnline()
+        }
+    }
+
+    // MARK: Inbox
+
+    /// The list may be another one now.
+    private func reloadInbox() {
+        inboxEngine.markStale()
+        runInboxOnline()
+    }
+
+    /// A later turn of the serial queue, so an event that is waiting there goes first.
+    private func runInboxOnline() {
+        serial.async { self.inboxEngine.networkReturned() }
+    }
+
+    /// Calls of one person made while one is waiting share its answer.
+    func refreshInbox(_ done: @escaping (Bool) -> Void) {
+        let person = store.namedAnonymousId
+        refreshLock.lock()
+        refreshCalls[person, default: []].append(done)
+        let isFirst = refreshCalls[person]?.count == 1
+        refreshLock.unlock()
+        guard isFirst else { return }
+        // Somebody waits for this one, and so for what is queued before it.
+        serial.async(qos: .userInitiated, flags: .enforceQoS) {
+            self.refreshLock.lock()
+            let calls = self.refreshCalls.removeValue(forKey: person) ?? []
+            self.refreshLock.unlock()
+            if !self.drainer.isReady {
+                self.push.registerIfNeeded()
+                self.drainer.recover()
+                self.drainOnce(force: false)
+            }
+            let isCurrent = self.inboxEngine.run(isAsked: true)
+            calls.forEach { $0(isCurrent) }
+        }
+    }
+
+    func onNetworkReturned() {
+        serial.async {
+            self.scheduleDrainLocked()
+            self.runInboxOnline()
+        }
+    }
+
+    /// Main thread. The app goes to the background: gives what is unsent to the system.
+    ///
+    /// - Parameter begin: asks for time in the background. Takes what to do when that runs out, and returns
+    ///   what gives it back. Each hand-over has its own, because the next can start before this one is done.
+    func handOverInboxActions(
+        begin: (_ onExpiry: @escaping () -> Void) -> () -> Void,
+        upload: @escaping (_ requests: [InboxEngine.Request], _ done: @escaping () -> Void) -> Void
+    ) {
+        guard inboxEngine.hasUnsent else { return }
+        let time = BackgroundTime()
+        time.giveBack = begin { time.end() }
+        // The queue may be busy with a request, and the app is suspended in a moment.
+        serial.async {
+            let requests = self.inboxEngine.unsentRequests()
+            self.onMain {
+                if requests.isEmpty { time.end() } else { upload(requests) { time.end() } }
+            }
+        }
+    }
+
+    /// Main thread only. Ends once, on whatever comes first: done or out of time.
+    private final class BackgroundTime {
+        var giveBack: (() -> Void)?
+
+        func end() {
+            giveBack?()
+            giveBack = nil
         }
     }
 
@@ -425,6 +544,7 @@ final class ArselCore {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             serial.async {
                 self.drainOnce(force: true)
+                self.inboxEngine.flush()
                 continuation.resume()
             }
         }
@@ -464,9 +584,7 @@ final class ArselCore {
                 attempt: consecutiveFailures,
                 retryAfterMs: retryAfterMs)
             retryNotBeforeMs = clock() + waitMs
-            serial.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs))) {
-                self.drainOnce(force: false)
-            }
+            wakeUp(serial, waitMs) { [weak self] in self?.drainOnce(force: false) }
         }
     }
 
@@ -480,6 +598,13 @@ final class ArselCore {
         guard let groupId = config.appGroupId,
               let container = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: groupId) else { return }
+        let url = container.appendingPathComponent("arsel-extension-context.json")
+        try? extensionContext()?.write(to: url, options: .atomic)
+        #endif
+    }
+
+    /// What `ExtensionContext.decode` reads.
+    func extensionContext() -> Data? {
         var context: [String: Any] = [
             "clientKey": config.clientKey,
             "baseUrl": config.baseUrl,
@@ -488,11 +613,7 @@ final class ArselCore {
         if let accessGroup = config.keychainAccessGroup {
             context["keychainAccessGroup"] = accessGroup
         }
-        let url = container.appendingPathComponent("arsel-extension-context.json")
-        if let data = try? JSONSerialization.data(withJSONObject: context) {
-            try? data.write(to: url, options: .atomic)
-        }
-        #endif
+        return try? JSONSerialization.data(withJSONObject: context)
     }
 
     // MARK: Default storage location

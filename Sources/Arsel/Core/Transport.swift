@@ -57,7 +57,7 @@ func classify(code: Int, authenticated: Bool) -> TransportResult {
 func isUnknownDevice(_ response: TransportResponse) -> Bool {
     guard response.code == 404, let body = response.body,
           let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
-    return json["message"] as? String == "Not Found"
+    return json["message"] as? String == "Not Found" || json["code"] as? String == "device_not_found"
 }
 
 /// RFC 7231 allows delta-seconds or an HTTP-date; servers in the wild send both.

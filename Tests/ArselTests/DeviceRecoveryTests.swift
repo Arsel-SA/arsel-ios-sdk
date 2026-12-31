@@ -106,7 +106,7 @@ final class DeviceRecoveryTests: XCTestCase {
             device.open()
             XCTAssertEqual(eventNames.last { $0.hasPrefix("minute.") }, "minute.\(minute)")
         }
-        XCTAssertLessThanOrEqual(device.backend.attempts("/push/subscriptions") - before, 3)
+        XCTAssertLessThanOrEqual(device.backend.attempts("/push/subscriptions") - before, 4, "one without the token")
         XCTAssertEqual(device.secrets.secret, secret)
 
         // The held secret works again: no new installation.

@@ -28,6 +28,11 @@ struct PersistedState: Codable {
     var registeredOnce: Bool = false
     /// True from a new anonymous ID until the server confirms a registration with it.
     var rebindPending: Bool = false
+    /// The anonymous ID of the last confirmed registration. Nil in files of versions without the inbox,
+    /// which needs one more.
+    var registeredAnonymousId: String?
+    /// The user opted out before the first registration: it goes without the push token.
+    var tokenWithheld: Bool = false
     /// The stored identity has to be sent again with the new anonymous ID.
     var identifyPending: Bool = false
     /// An earlier version may not have sent the opt-out.
@@ -44,8 +49,8 @@ struct PersistedState: Codable {
     var secretRefused: Bool = false
     /// When the device last tried to come back as a new installation.
     var renewedAtMs: Int64 = 0
-    /// Set while the answer to a new installation is outstanding: the registration to repeat before
-    /// the next one.
+    /// The registration to repeat before the next one with a push token. Set while the answer to a new
+    /// installation is outstanding, and after one that had to go without the token.
     var unconfirmedRenewal: String?
     /// ID of the last event in the batch being sent, so a retry sends the same batch.
     var eventBatchEnd: String?
@@ -64,6 +69,11 @@ extension PersistedState {
 
     /// From a logout or a change of person until the server has confirmed it.
     var isBetweenPeople: Bool { rebindPending && !repairing }
+
+    /// The last confirmed registration is for whoever uses the device now.
+    var isRegisteredAsCurrentPerson: Bool {
+        !rebindPending && anonymousId != nil && registeredAnonymousId == anonymousId
+    }
 
     var hasIdentity: Bool { externalId != nil || email != nil || phoneNumber != nil }
 
@@ -131,6 +141,8 @@ extension PersistedState {
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
         registeredOnce = read(.registeredOnce) ?? false
         rebindPending = read(.rebindPending) ?? false
+        registeredAnonymousId = read(.registeredAnonymousId)
+        tokenWithheld = read(.tokenWithheld) ?? false
         identifyPending = read(.identifyPending) ?? false
         optOutPending = read(.optOutPending) ?? false
         optOutsBy = read(.optOutsBy) ?? []

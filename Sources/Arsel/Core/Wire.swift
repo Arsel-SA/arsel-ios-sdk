@@ -34,11 +34,21 @@ enum Wire {
         "/api/v1/orgs/\(clientKey)/in-app/events"
     }
 
+    static func inboxPath(clientKey: String, installationId: String, types: [String]) -> String {
+        "/api/v1/orgs/\(clientKey)/app-inbox/messages?installationId=\(installationId)"
+            + "&types=\(types.joined(separator: ","))"
+    }
+
+    static func inboxActionsPath(clientKey: String) -> String {
+        "/api/v1/orgs/\(clientKey)/app-inbox/actions"
+    }
+
     // MARK: Headers
 
     static let sdkHeader = "X-Arsel-SDK"
     static let sdkHeaderValue = "ios/\(sdkVersion)"
     static let deviceAuthHeader = "X-Arsel-Device-Auth"
+    static let anonymousIdHeader = "X-Arsel-Anonymous-ID"
     static let authorizationHeader = "Authorization"
     static let bearerPrefix = "Bearer "
     static let idempotencyKeyHeader = "Idempotency-Key"
@@ -50,6 +60,7 @@ enum Wire {
     /// Raising either on the backend is safe; lowering is not.
     static let eventBatchMax = 50
     static let engagementBatchMax = 50
+    static let inboxActionBatchMax = 50
 
     /// `IngestEventDto` `@Length` caps, applied client-side so the 400 never happens.
     static let maxEventName = 80

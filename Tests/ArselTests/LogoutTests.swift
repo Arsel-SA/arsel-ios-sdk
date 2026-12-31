@@ -352,6 +352,7 @@ final class LogoutTests: XCTestCase {
         device.open()
         XCTAssertEqual(pushCalls.last, "unsubscribe")
         XCTAssertEqual(device.backend.registrations.last?["anonymousId"] as? String, device.core.anonymousId)
+        XCTAssertEqual(device.backend.registrations.last?["deviceToken"] as? String, "aa", "the server has it already")
         XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
         XCTAssertTrue(device.core.diagnostics().optedOut)
     }

@@ -101,6 +101,8 @@ final class StateStoreUpgradeTests: XCTestCase {
             $0.optOutsBy = ["a"]
             $0.unconfirmedRenewal = "{}"
             $0.repairing = true
+            $0.registeredAnonymousId = "a"
+            $0.tokenWithheld = true
             $0.inAppRefetchAtMs = -1
             $0.secretRefused = true
             $0.renewedAtMs = 4

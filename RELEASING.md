@@ -16,7 +16,8 @@ even though the code is on `main`.
 2. Bump the SDK version in **both** places, or the `X-Arsel-SDK` header reports a stale build:
    `Sources/Arsel/Core/Wire.swift` (`Wire.sdkVersion`) and
    `Sources/ArselNotificationExtension/ExtensionContext.swift` (`ExtensionWire.sdkVersion`). The NSE
-   helper duplicates the constant on purpose — it must not depend on the `Arsel` target.
+   helper duplicates the constant on purpose — it must not depend on the `Arsel` target. A test fails when
+   the two differ.
 3. Commit, then tag and push:
 
    ```bash

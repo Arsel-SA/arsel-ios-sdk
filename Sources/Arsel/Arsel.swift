@@ -33,11 +33,12 @@ public enum Arsel {
             return
         }
         configError = nil
-        let instance = ArselCore(config: config, directory: ArselCore.defaultDirectory())
+        let instance = ArselCore(config: config, directory: ArselCore.defaultDirectory(), inbox: inbox)
         core = instance
         instance.reportInstall()
         attachInAppPresenter(instance)
         attachLifecycleObservers()
+        keepInboxInStep(instance)
         // Synchronously, so the delegate is patched before launch finishes and cold-start taps count.
         if config.automaticPushTracking { enableAutomaticPushTracking() }
         refreshPermissionState()
@@ -97,6 +98,12 @@ public enum Arsel {
         guard let core = requireCore("optOut") else { return }
         core.optOut()
     }
+
+    // MARK: Inbox
+
+    /// The saved message cards of whoever uses this phone. Always the same object: before `initialize()` it
+    /// is empty, and it comes alive with it.
+    public static let inbox = ArselInbox()
 
     // MARK: Push tokens
 

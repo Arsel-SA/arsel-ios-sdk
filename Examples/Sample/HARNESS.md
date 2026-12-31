@@ -62,9 +62,9 @@ notification permission yet.**
    external ID, and the anonymous contact must be gone. This is the only end-to-end proof that an
    anonymous history survives identification — if it regresses, every pre-login event a customer
    collects is silently orphaned.
-3. **Confirm no subscription exists.** `enablementStatus` should still read `NOT_DETERMINED`, and
-   the contact should show no push subscription. A contact with a real event history and no way
-   to push to them is the correct shape, not a bug.
+3. **Confirm nothing was asked for.** `enablementStatus` should still read `NOT_DETERMINED`. The
+   device registers at the first start, with or without a push token, so `hasDeviceSecret: true` is
+   correct here and not a sign of consent.
 4. **`reset()`, then track again.** The anonymous ID on screen must change, and the new event
    must land on a *different* contact. This is what stops a shared handset handing the next user
    the previous one's history.
@@ -72,10 +72,10 @@ notification permission yet.**
 ### The push API
 
 5. **APNs token appears** near the top (device, or iOS 16+ simulator on an Apple-silicon Mac).
-   The SDK registers with the backend as soon as it holds the token — registration is not
-   consent, and it happens before any permission prompt.
-6. **Registration confirmed** → diagnostics flips to `hasDeviceSecret: true` once the queue
-   drains. *flushNow()* drains immediately instead of on the natural schedule.
+   The device is registered since its first start, and the SDK registers it again with the token as
+   soon as it holds one. Registration is not consent, and it happens before any permission prompt.
+6. **Registration confirmed** → diagnostics shows `hasPushToken: true` and `hasDeviceSecret: true`,
+   and `pendingRequests` returns to 0 once the queue drains. *flushNow()* drains immediately instead of on the natural schedule.
 7. **Confirm the contact binding.** The registration carries the anonymous id, so the
    subscription lands on the same contact the events built — the push subscription should appear
    on the contact from step 2, not a separate one. To assert the binding from a server instead,
@@ -101,7 +101,7 @@ a dashboard-sent campaign is the real test.
 | | Who asserts it | Trust |
 | --- | --- | --- |
 | `identify(externalId:…)` in the app | the **app** | A claim, resolved through the identifier ladder. Right for a value your own app already knows. |
-| `POST /v1/push/devices` from your server | your **backend** | Authoritative, and it overrides the anonymous binding. Needs the secret API key. |
+| `POST /v1/push/devices` from your server | your **backend** | Overrides the anonymous binding until the device registers again with its anonymous ID, such as after an SDK update or when it gets its first push token. Needs the secret API key. |
 
 The harness only does the first: it has no backend of its own, and **the org's secret API key must
 never be compiled into an app.** Do not "fix" that by adding a secret-key call here.
