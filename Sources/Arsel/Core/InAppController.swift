@@ -75,6 +75,9 @@ final class InAppController {
     /// Takes the message on screen or about to be shown away. No dismissal is reported.
     var closeShown: (() -> Void)?
 
+    /// Somebody else was named, and what is held here is still the last person's.
+    var isChangingPerson: () -> Bool = { false }
+
     /// Whether to fetch although the cached catalogue is still fresh.
     var isRefetchDue: () -> Bool = { false }
 
@@ -208,6 +211,7 @@ final class InAppController {
     /// A trigger fired. Never throws — it sits on the caller's event path, and an in-app failure
     /// must not take an analytics event down with it.
     func observe(type: String, eventName: String?, properties: [String: String]) {
+        guard !isChangingPerson() else { return }
         guard let chosen = pick(nowMs: clock(), type: type, eventName: eventName, properties: properties) else {
             return
         }

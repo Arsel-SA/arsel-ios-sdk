@@ -176,6 +176,18 @@ final class AccountSwitchTests: XCTestCase {
         }
     }
 
+    func testInAppMessagesAreLoadedAgainWhenAnExternalIdFollowsAnEmail() {
+        device.launchRegistered()
+        device.core.identify(email: "a@example.test")
+        device.open()
+        device.wait()
+        device.backend.catalogueName = "2"
+        device.core.identify(externalId: "A")
+        device.run()
+        device.wait()
+        XCTAssertEqual(device.cachedCatalogue, "v-2")
+    }
+
     /// The server took the new installation and its answer was lost, then somebody else signs in.
     func testALostAnswerToANewInstallationIsSettledBeforeTheNextPersonRegisters() {
         for restarts in [false, true] {
@@ -287,7 +299,7 @@ final class AccountSwitchTests: XCTestCase {
             device.run()
             device.core.track("show")
             device.run()
-            XCTAssertEqual([shown, closed], [2, 1])
+            XCTAssertEqual([shown, closed], [2, 2], "closed by the call, and again once it is saved")
         }
     }
 
@@ -377,7 +389,8 @@ final class AccountSwitchTests: XCTestCase {
         device.core.track("later")
         device.run()
         XCTAssertEqual(device.backend.events.count, 1)
-        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), 1, "only the one made offline")
+        XCTAssertEqual(
+            Set(device.backend.registrations.compactMap { $0["anonymousId"] as? String }), [device.core.anonymousId])
     }
 
     /// Every way to a new anonymous ID, with the queue lost and the host passing no token again.

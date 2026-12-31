@@ -111,8 +111,9 @@ final class Drainer {
                     continue
                 case .sentRegistration:
                     // A fresh secret exists; whatever was waiting on it can retry
-                    // in the next pass.
+                    // in the next pass. That starts now, as the queue may have changed.
                     skipped.removeAll()
+                    index = live.count
                 case .skip:
                     let state = store.current
                     if group[0].kind == .inAppEvent, state.isBetweenPeople {
@@ -356,17 +357,19 @@ final class Drainer {
 
         switch response.result {
         case .success:
-            queue.remove(ids: Set(group.map(\.id)))
             if kind == .register {
                 refusedRegistration = nil
                 store.mutate { $0.unconfirmedRenewal = nil }
                 let renewedFrom = store.current.installationId
                 applyConfirmedRegistration(group[0], sent: payload, responseBody: response.body)
+                // Not before that is saved: sent twice, it changes nothing.
+                queue.remove(ids: [group[0].id])
                 if needsNewSecret { renewInstallation(url: url, registration: payload) }
                 onRegistered?(
                     Self.deviceSecret(in: response.body) != nil || store.current.installationId != renewedFrom)
                 return needsNewSecret ? .sent : .sentRegistration
             }
+            queue.remove(ids: Set(group.map(\.id)))
             if kind == .event, items.contains(where: carriesIdentity) { onIdentityAccepted?() }
             return .sent
         case .permanent:

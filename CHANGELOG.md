@@ -38,6 +38,12 @@ No public function changed, so existing code builds as it is.
 - A failed event batch is resent unchanged with the same idempotency key, also after a restart. The
   server recognises the repeat for 24 hours.
 - Events no longer wait behind a registration the server refuses with a 404.
+- A logout, login or opt-out was lost when the app ended while a slow request was running. `reset()`,
+  `optOut()` and the `externalId` given to `identify()` are now on disk when the call returns.
+- Reading `Arsel.anonymousId` no longer waits for a running request.
+- One queued request or in-app message the SDK could not read lost the whole list. It now costs only itself.
+- An opt-out was lost when the next person opted out too, or when a `reset()` followed before the first
+  registration was answered.
 
 ## [1.4.1] — 2026-12-13
 

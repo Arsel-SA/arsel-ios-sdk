@@ -34,7 +34,7 @@ struct QueuedRequest: Codable {
     /// A newer request with the same key evicts the queued older one (register/state):
     /// only the latest snapshot of a device is worth sending. Nil for events and
     /// engagements — every one is its own fact.
-    let dedupeKey: String?
+    var dedupeKey: String?
     /// ENQUEUE time, never the event's own timestamp: the drain's age cap measures
     /// queue residence, and a backdated `session_end` would otherwise arrive
     /// pre-expired. (This exact conflation was a shipped bug in the Android SDK.)
@@ -63,11 +63,17 @@ final class RequestQueue {
         self.log = log
         self.maxDepth = maxDepth
         if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([QueuedRequest].self, from: data) {
-            self.items = decoded
+           let decoded = try? JSONDecoder().decode([Readable].self, from: data) {
+            self.items = decoded.compactMap(\.request)
         } else {
             self.items = []
         }
+    }
+
+    /// A request this version cannot read costs that request and not the queue.
+    private struct Readable: Decodable {
+        let request: QueuedRequest?
+        init(from decoder: Decoder) throws { request = try? QueuedRequest(from: decoder) }
     }
 
     var count: Int { items.count }
@@ -106,6 +112,12 @@ final class RequestQueue {
     /// A registration with an anonymous ID that is no longer in use.
     func dropRegistration() {
         remove(ids: Set(items.filter { $0.kind == .register }.map(\.id)))
+    }
+
+    /// An opt-out made so far is not replaced by the next person's.
+    func keepOptOut() {
+        for index in items.indices where items[index].kind == .unsubscribe { items[index].dedupeKey = nil }
+        persist()
     }
 
     private func persist() {

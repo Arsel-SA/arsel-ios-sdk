@@ -8,6 +8,7 @@ final class PushController {
     private let log: ArselLog
     private let clock: () -> Int64
     private let deviceSnapshot: () -> DeviceSnapshot
+    private let isQueued: (QueuedKind) -> Bool
     /// The API keeps one engagement per message and type, so a repeat is dropped before it costs a
     /// request. Delegate wrappers forward every tap to the delegate they replaced, which reports it too.
     private var reportedEngagements: [String] = []
@@ -18,13 +19,15 @@ final class PushController {
         enqueue: @escaping (QueuedRequest) -> Void,
         log: ArselLog,
         clock: @escaping () -> Int64 = nowMillis,
-        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture
+        deviceSnapshot: @escaping () -> DeviceSnapshot = DeviceSnapshot.capture,
+        isQueued: @escaping (QueuedKind) -> Bool = { _ in false }
     ) {
         self.store = store
         self.enqueue = enqueue
         self.log = log
         self.clock = clock
         self.deviceSnapshot = deviceSnapshot
+        self.isQueued = isQueued
     }
 
     func setToken(_ token: String, vendor: ArselPushVendor) {
@@ -41,7 +44,8 @@ final class PushController {
     func registerIfNeeded(force: Bool = false, repairing: Bool = false) {
         let state = store.current
         // An opted-out device registers only for a new anonymous ID or a new secret, and stays opted out.
-        guard !state.optedOut || (state.isKnownToServer && (repairing || state.rebindPending)) else {
+        let mayBeKnown = state.isKnownToServer || isQueued(.unsubscribe)
+        guard !state.optedOut || (mayBeKnown && (repairing || state.rebindPending)) else {
             log.i("push is opted out on this device — not registering")
             return
         }
@@ -116,8 +120,10 @@ final class PushController {
     /// register for this installation will not undo it. Distinct from `reset()`,
     /// which never touches push.
     func optOut() {
-        store.mutate { $0.optedOut = true }
-        guard store.current.isKnownToServer else {
+        // Last: the opt-out counts as made once its request is saved.
+        defer { store.mutate { $0.optedOut = true } }
+        // A queued registration may have reached the server without an answer.
+        guard store.current.isKnownToServer || isQueued(.register) else {
             log.i("push opt-out recorded locally — this device never completed a registration, nothing to revoke")
             return
         }

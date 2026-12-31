@@ -61,6 +61,8 @@ final class FakeBackend: Transport {
     var refusesEverything = false
     var givesSecrets = true
     var missingRoute: String?
+    /// Called on the core's queue with the path of every request.
+    var onRequest: ((String) -> Void)?
     private(set) var attempts: [String] = []
     private(set) var requests: [(path: String, body: [String: Any], key: String?)] = []
 
@@ -75,10 +77,13 @@ final class FakeBackend: Transport {
         requests.filter { $0.path.hasSuffix(route) }.map(\.body)
     }
 
+    func forgetRequests() { requests = [] }
+
     func attempts(_ route: String) -> Int { attempts.filter { $0.hasSuffix(route) }.count }
 
     func post(url: URL, body: Data, headers: [String: String], authenticated: Bool) -> TransportResponse {
         attempts.append(url.path)
+        onRequest?(url.path)
         if isDown { return answer(CODE_NO_RESPONSE, "", authenticated) }
         let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
         let id = json["installationId"] as? String ?? ""
@@ -105,6 +110,7 @@ final class FakeBackend: Transport {
 
     func get(url: URL, headers: [String: String], authenticated: Bool) -> TransportResponse {
         attempts.append(url.path)
+        onRequest?(url.path)
         if isDown { return answer(CODE_NO_RESPONSE, "", authenticated) }
         let id = url.query?.replacingOccurrences(of: "installationId=", with: "") ?? ""
         if refusesEverything || !accepts(id, headers) {
@@ -134,10 +140,12 @@ final class FakeBackend: Transport {
 
 /// A device against `FakeBackend`, end to end through `ArselCore`.
 final class TestDevice {
-    let directory = tempDirectory()
+    private(set) var directory = tempDirectory()
     let backend = FakeBackend()
     let secrets = InMemorySecretStore()
     var nowMs: Int64 = 1_796_000_000_000
+    /// Called whenever the SDK reads the time.
+    var onClock: (() -> Void)?
     var appVersion = "1"
     private var wakeUps: [(DispatchQueue, () -> Void)] = []
     private(set) var core: ArselCore!
@@ -154,7 +162,8 @@ final class TestDevice {
         core = ArselCore(
             config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test", logLevel: .none),
             directory: directory, transport: backend, secrets: secrets,
-            clock: { self.nowMs }, deviceSnapshot: { DeviceSnapshot(appVersion: self.appVersion) },
+            clock: { self.onClock?(); return self.nowMs },
+            deviceSnapshot: { DeviceSnapshot(appVersion: self.appVersion) },
             wakeUp: { queue, _, work in self.wakeUps.append((queue, work)) })
     }
 
@@ -165,6 +174,45 @@ final class TestDevice {
         wakeUps = []
         for (queue, work) in due { queue.async(execute: work) }
         run()
+    }
+
+    /// Runs `change` while the next request to `route` waits for its answer.
+    func whileWaiting(for route: String, sentBy cause: (ArselCore) -> Void, _ change: () throws -> Void) rethrows {
+        let isSent = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        backend.onRequest = { [backend] path in
+            guard path.hasSuffix(route) else { return }
+            backend.onRequest = nil
+            isSent.signal()
+            _ = release.wait(timeout: .now() + 30)
+        }
+        cause(core)
+        XCTAssertEqual(isSent.wait(timeout: .now() + 30), .success)
+        defer {
+            release.signal()
+            run()
+        }
+        try change()
+    }
+
+    /// Starts again from the files as they are when `change` returns, with a request still waiting.
+    func launchAfterAKill(
+        whileWaitingFor route: String = "/events/send", sentBy cause: (ArselCore) -> Void = { $0.track("slow") },
+        _ change: (ArselCore) -> Void
+    ) throws {
+        let left = tempDirectory().appendingPathComponent("left")
+        try whileWaiting(for: route, sentBy: cause) {
+            change(core)
+            try FileManager.default.copyItem(at: directory, to: left)
+        }
+        launch(from: left)
+    }
+
+    /// Starts again from a copy of the files.
+    func launch(from left: URL) {
+        directory = left
+        // The app that ended has gone on in this test.
+        backend.forgetRequests()
+        launch()
     }
 
     var cachedCatalogue: String? {
@@ -200,7 +248,12 @@ final class InMemorySecretStore: SecretStore {
     /// As a Keychain with a wrong access group: every write is lost.
     var losesWrites = false
     func read() -> String? { secret }
-    func write(_ value: String) { if !losesWrites { secret = value } }
+    /// Called after a write.
+    var onWrite: (() -> Void)?
+    func write(_ value: String) {
+        if !losesWrites { secret = value }
+        onWrite?()
+    }
     func canStore() -> Bool { !losesWrites }
 }
 

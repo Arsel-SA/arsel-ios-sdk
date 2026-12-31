@@ -98,6 +98,7 @@ final class StateStoreUpgradeTests: XCTestCase {
             $0.rebindPending = true
             $0.identifyPending = true
             $0.optOutPending = true
+            $0.optOutsBy = ["a"]
             $0.unconfirmedRenewal = "{}"
             $0.repairing = true
             $0.inAppRefetchAtMs = -1
