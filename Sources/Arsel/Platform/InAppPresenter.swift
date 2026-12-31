@@ -25,9 +25,7 @@ final class InAppPresenter {
 
     /// Entry point from the core, which runs on its own serial queue.
     ///
-    /// Everything below this line is main-queue only — UIKit demands it, and the hop is explicit
-    /// rather than an actor annotation because `MainActor.assumeIsolated` needs iOS 17 and this
-    /// package ships to 15.
+    /// Everything below this line is main-queue only — UIKit demands it, and the hop is explicit.
     func present(_ message: InAppMessage) {
         let delay = max(0, message.delaySeconds)
         DispatchQueue.main.async { [weak self] in

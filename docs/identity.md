@@ -45,8 +45,10 @@ built, and `identify()` merges that contact forward.
 
 When your backend already knows who is signed in and you want the binding asserted server-side,
 read `Arsel.diagnostics()?.installationId`, send it to your server on each start, and have it call
-`POST /v1/push/devices` with your secret API key. That binding is authoritative and overrides
-the anonymous one — and the secret key never leaves your server.
+`POST /v1/push/devices` with your secret API key. That binding overrides the anonymous one
+until the device registers again with its anonymous ID, such as after an SDK update or when it gets its
+first push token. Call `identify()` in the app as well, or link the device again then. The secret key
+never leaves your server.
 
 ## `reset()` — logout
 

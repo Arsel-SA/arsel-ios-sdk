@@ -25,12 +25,14 @@ No public function changed, so existing code builds as it is.
   An "app open" message can be missed on the first start after the update.
 - **`reset()` and a change of person close the open in-app message.** No dismissal is reported.
   Clicks and answers of the last person that could not be sent by then can be dropped.
-- **A device without a push token now registers,** and so does one whose user opted out before the first
-  registration, which keeps its token on the phone. In-app messages can then reach people without push. A
-  device that is registered already registers once more after the update.
+- **A device without a push token now registers,** and so does one whose user opted out before a
+  registration was queued, which keeps its token on the phone. In-app messages can then reach people without
+  push. A device that is registered already registers once more after the update.
+  *To upgrade:* check your App Store privacy answers.
 - **If your server links devices with `POST /v1/push/devices`** and the app never calls `identify()`, that
   registration can undo the link.
-  *To upgrade:* call `identify()` in the app, or link the device again after its first start with the update.
+  *To upgrade:* call `identify()` in the app, or link the device again after its first start with the update
+  and after its first push token.
 - **A blank identifier counts as not given.** Call `reset()` to log somebody out.
 
 ### Added

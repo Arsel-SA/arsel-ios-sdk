@@ -442,7 +442,7 @@ final class InboxEngine: @unchecked Sendable {
         }
     }
 
-    /// An answer that names somebody else would show one person's cards to another.
+    /// An answer for somebody else is dropped.
     private func isForCurrentPerson(_ response: TransportResponse, _ access: Access) -> Bool {
         guard let person = Self.object(response.body)?["person"] as? String, person != access.externalId else {
             return true

@@ -85,8 +85,8 @@ session ends without `arsel.session_end`.
 
 ## `optOut()`
 
-Durable per-device push revocation — server-side and non-resurrectable. Not logout. A device that was not
-registered yet registers without its push token, because the inbox needs no push.
+Durable per-device push revocation — server-side and non-resurrectable. Not logout. When it is called before a
+registration was queued, the device registers without its push token, because the inbox needs no push.
 
 ## `inbox`
 
