@@ -30,6 +30,19 @@ final class InboxTests: XCTestCase {
             })
     }
 
+    /// What the list is when the app starts again now. On its own files and offline, so that this start
+    /// changes nothing for the rest of the test.
+    private func listAfterARestart() throws -> ArselInboxSnapshot {
+        let copy = tempDirectory().appendingPathComponent("copy"), offline = FakeBackend()
+        try FileManager.default.copyItem(at: directory, to: copy)
+        offline.isDown = true
+        let core = ArselCore(
+            config: ArselConfig(clientKey: "pub_test", baseUrl: "https://api.example.test", logLevel: .none),
+            directory: copy, transport: offline, secrets: InMemorySecretStore(),
+            clock: { [nowMs] in nowMs }, deviceSnapshot: { DeviceSnapshot() }, wakeUp: { _, _, _ in }, onMain: { _ in })
+        return core.inbox.snapshot
+    }
+
     /// Lets everything the calls before it caused run.
     private func run(_ core: ArselCore) {
         for _ in 0..<8 { _ = core.diagnostics() }
@@ -37,13 +50,17 @@ final class InboxTests: XCTestCase {
 
     /// Time passes, and what was planned for it happens.
     private func pass(_ ms: Int64, _ core: ArselCore) {
+        fire(after: ms)
+        run(core)
+    }
+
+    private func fire(after ms: Int64) {
         nowMs += ms
         lock.lock()
         let due = timers.filter { $0.dueMs <= nowMs }
         timers.removeAll { $0.dueMs <= nowMs }
         lock.unlock()
         due.forEach { $0.work() }
-        run(core)
     }
 
     private func runMain() {
@@ -297,6 +314,16 @@ final class InboxTests: XCTestCase {
         run(core)
         XCTAssertEqual(inbox.counted, ["c1 read", "c2 deleted"])
         XCTAssertEqual(campaigns(core), ["c1"])
+    }
+
+    func testAnEventWithoutAnAnswerIsSentAgainByItself() {
+        let core = openedCore()
+        backend.isDown = true
+        core.track("later")
+        run(core)
+        backend.isDown = false
+        pass(600_000, core)
+        XCTAssertEqual(backend.events.filter { $0["event"] as? String == "later" }.count, 1)
     }
 
     func testActionsGoOutAsSoonAsTheNetworkIsBack() {
@@ -561,7 +588,7 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(next.diagnostics().hasAssertedIdentity)
     }
 
-    func testLogoutAndAnotherPersonEmptyTheListAtOnceEvenOffline() {
+    func testLogoutAndAnotherPersonEmptyTheListAtOnceEvenOffline() throws {
         for change in [{ $0.reset() }, { $0.identify(externalId: "B") }] as [(ArselCore) -> Void] {
             directory = tempDirectory()
             backend.isDown = false
@@ -577,7 +604,7 @@ final class InboxTests: XCTestCase {
             XCTAssertEqual(core.inbox.snapshot, .empty)
             XCTAssertFalse(savedFile.contains("Title"), "gone from the disk too")
             run(core)
-            XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+            XCTAssertEqual(try listAfterARestart(), .empty)
 
             backend.isDown = false
             pass(600_000, core)
@@ -590,7 +617,7 @@ final class InboxTests: XCTestCase {
         }
     }
 
-    func testAnAnswerThatArrivesAfterTheLogoutIsDropped() {
+    func testAnAnswerThatArrivesAfterTheLogoutIsDropped() throws {
         let core = openedCore()
         inbox.campaigns = ["c1", "c2", "c3"]
         backend.onRequest = { [backend] path in
@@ -604,7 +631,7 @@ final class InboxTests: XCTestCase {
         XCTAssertFalse(refresh(core))
         XCTAssertEqual(core.inbox.snapshot, .empty)
         XCTAssertFalse(savedFile.contains("Title"))
-        XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+        XCTAssertEqual(try listAfterARestart(), .empty)
     }
 
     func testWhatWasUnsentAtTheLogoutGoesOutBeforeTheDeviceMovesOn() {
@@ -646,6 +673,35 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.counted, ["c1 read"])
         XCTAssertEqual(inbox.actionHeaders.map { $0["X-Arsel-Anonymous-ID"] }, [owner])
     }
+
+    /// The action's own send is queued already and runs between the change of person and what follows it.
+    func testAnActionIsSentAsWhoMadeItWhenItsOwnSendComesAfterTheLogout() {
+        for change in [{ $0.reset() }, { $0.identify(externalId: "B") }] as [(ArselCore) -> Void] {
+            directory = tempDirectory()
+            let core = openedCore()
+            core.identify(externalId: "A")
+            run(core)
+            let owner = core.anonymousId, sent = inbox.counted.count
+            core.inbox.markRead(id("c1", core))
+            whileBusy(core) {
+                fire(after: 2_000)
+                change(core)
+            }
+            XCTAssertEqual(inbox.counted.count, sent + 1)
+            XCTAssertEqual(inbox.actionHeaders.dropFirst(sent).map { $0["X-Arsel-Anonymous-ID"] }, [owner])
+        }
+    }
+
+    #if canImport(Darwin)
+    func testARefreshRunsAtThePriorityOfSomethingTheUserWaitsFor() {
+        let core = openedCore()
+        var priority = QOS_CLASS_UNSPECIFIED
+        backend.onRequest = { if $0.hasSuffix("/messages") { priority = qos_class_self() } }
+        refresh(core)
+        backend.onRequest = nil
+        XCTAssertGreaterThanOrEqual(priority.rawValue, QOS_CLASS_USER_INITIATED.rawValue)
+    }
+    #endif
 
     func testARefreshAfterAChangeOfPersonDoesNotShareTheLastPersonsAnswer() {
         let core = openedCore()
@@ -703,7 +759,7 @@ final class InboxTests: XCTestCase {
             XCTAssertEqual(state.anonymousId, core.anonymousId)
             XCTAssertEqual(state.externalId, change.next)
             directory = left
-            XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+            XCTAssertEqual(try listAfterARestart(), .empty)
         }
     }
 
@@ -751,13 +807,13 @@ final class InboxTests: XCTestCase {
         var json = try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as! [String: Any]
         json["anonymousId"] = "next"
         try JSONSerialization.data(withJSONObject: json).write(to: state)
-        XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+        XCTAssertEqual(try listAfterARestart(), .empty)
     }
 
     func testADamagedFileIsAnEmptyInbox() throws {
         _ = openedCore()
         try Data("{".utf8).write(to: directory.appendingPathComponent("inbox.json"))
-        XCTAssertEqual(makeCore().inbox.snapshot, .empty)
+        XCTAssertEqual(try listAfterARestart(), .empty)
     }
 
     // MARK: When to ask
