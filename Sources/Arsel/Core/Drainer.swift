@@ -365,7 +365,14 @@ final class Drainer {
            let toRepeat = store.current.unconfirmedRenewal.flatMap({ Self.object(Data($0.utf8)) }),
            let body = try? JSONSerialization.data(
                withJSONObject: toRepeat.merging(["installationId": installationId]) { $1 }) {
+            // For somebody else: from here until this one is confirmed, it is as after a change of person.
+            let isForAnother = !store.current.rebindPending
+                && toRepeat["anonymousId"] as? String != payload["anonymousId"] as? String
+            if isForAnother { store.mutate { $0.rebindPending = true } }
             let first = transport.post(url: url, body: body, headers: [:], authenticated: false)
+            if isForAnother, first.result == .permanent || first.code == 404 {
+                store.mutate { $0.rebindPending = false }
+            }
             // Counts as the answer to this one, which waits for it. One rejected for good must not block it.
             if first.result != .success && first.result != .permanent { refusal = first }
         }

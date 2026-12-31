@@ -186,6 +186,128 @@ final class RegistrationWithoutTokenTests: XCTestCase {
         }
     }
 
+    // MARK: The token goes to its person first
+
+    /// Logged out since the phone had to register without its token, and push is on again.
+    private func logoutWithPushOff() -> (device: TestDevice, ofA: String) {
+        let device = TestDevice()
+        device.launchRegistered()
+        device.core.identify(externalId: "A")
+        device.open()
+        let ofA = device.core.anonymousId
+        device.backend.hasPushOff = true
+        device.secrets.secret = nil
+        device.nowMs += 2 * 3_600_000
+        device.open()
+        device.core.reset()
+        device.open()
+        XCTAssertNotNil(device.secrets.secret)
+        device.backend.hasPushOff = false
+        device.backend.forgetRequests()
+        device.nowMs += 2 * 3_600_000
+        return (device, ofA)
+    }
+
+    private func owner(_ device: TestDevice) -> String? {
+        device.backend.registrations.last?["anonymousId"] as? String
+    }
+
+    private func fetches(_ device: TestDevice) -> Int {
+        device.backend.inbox.lists.count + device.backend.attempts("/in-app/bundle")
+    }
+
+    /// Changes the backend right before its answer to the registration with this number.
+    private func beforeRegistration(_ number: Int, _ device: TestDevice, _ change: @escaping (FakeBackend) -> Void) {
+        var count = 0
+        device.backend.onRequest = { [backend = device.backend] path in
+            guard path.hasSuffix("/push/subscriptions") else { return }
+            count += 1
+            if count == number { change(backend) }
+        }
+    }
+
+    private func recover(_ device: TestDevice) {
+        device.backend.onRequest = nil
+        (device.backend.isDown, device.backend.rejectsRegistration, device.backend.refusesRegistration) = (false, false, false)
+        device.nowMs += 2 * 3_600_000
+        device.open()
+    }
+
+    func testNothingIsLoadedUntilTheCurrentPersonHasThePhoneAgain() {
+        let failures: [(FakeBackend) -> Void] = [
+            { $0.isDown = true }, { $0.rejectsRegistration = true }, { $0.refusesRegistration = true },
+        ]
+        for (index, failure) in failures.enumerated() {
+            for restarts in [false, true] {
+                let (device, ofA) = logoutWithPushOff()
+                var before = 0
+                beforeRegistration(2, device) {
+                    before = self.fetches(device)
+                    failure($0)
+                }
+                device.open()
+                XCTAssertEqual(owner(device), ofA)
+                device.backend.isDown = false
+                if restarts { device.launch() }
+                device.core.track("between")
+                device.core.optOut()
+                device.core.onForeground()
+                device.core.refreshInbox { _ in }
+                device.run()
+                if owner(device) == ofA { XCTAssertEqual(fetches(device), before, "failure \(index)") }
+
+                recover(device)
+                XCTAssertEqual(owner(device), device.core.anonymousId)
+                XCTAssertGreaterThan(device.backend.inbox.lists.count, 0)
+                XCTAssertEqual(device.backend.inbox.lists.last?.headers["X-Arsel-Anonymous-ID"], device.core.anonymousId)
+                XCTAssertGreaterThan(fetches(device), before, "loaded again")
+                XCTAssertEqual(device.backend.events.filter { $0["event"] as? String == "between" }.count, 1)
+                XCTAssertEqual(device.backend.sent("/unsubscribe").count, 1, "failure \(index)")
+                XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+                XCTAssertFalse(device.state.isBetweenPeople)
+            }
+        }
+    }
+
+    func testPushOffAgainBetweenTheTwoMovesThePhoneWithoutItsToken() {
+        let (device, _) = logoutWithPushOff()
+        beforeRegistration(2, device) { $0.hasPushOff = true }
+        device.open()
+        XCTAssertEqual(owner(device), device.core.anonymousId)
+        XCTAssertNil(device.backend.registrations.last?["deviceToken"])
+        XCTAssertFalse(device.state.isBetweenPeople)
+    }
+
+    func testAnAppKilledDuringTheFirstOfTheTwoEndsOnTheCurrentPerson() throws {
+        for isPushOff in [false, true] {
+            let (device, _) = logoutWithPushOff()
+            try device.launchAfterAKill(whileWaitingFor: "/push/subscriptions", sentBy: { $0.onForeground() }) { _ in }
+            XCTAssertTrue(device.state.isBetweenPeople)
+            device.backend.hasPushOff = isPushOff
+            device.open()
+            XCTAssertEqual(owner(device), device.core.anonymousId)
+            XCTAssertEqual(device.backend.registrations.last?["deviceToken"] as? String, isPushOff ? nil : "aa")
+            XCTAssertFalse(device.state.isBetweenPeople)
+            XCTAssertEqual(device.core.diagnostics().pendingRequests, isPushOff ? 1 : 0)
+        }
+    }
+
+    /// The server still has the phone with the current person.
+    func testARefusalOfTheFirstOfTheTwoClosesNothing() {
+        for isRejected in [false, true] {
+            let (device, ofA) = logoutWithPushOff()
+            if isRejected {
+                device.backend.rejectedAnonymousId = ofA
+                beforeRegistration(2, device) { $0.isDown = true }
+            } else {
+                device.backend.hasPushOff = true
+            }
+            device.open()
+            XCTAssertFalse(device.state.isBetweenPeople, "rejected: \(isRejected)")
+            XCTAssertEqual(device.backend.registrations.count, 0, "it is registered already")
+        }
+    }
+
     /// An hour with push off, the app used every ten seconds, and requests that do get through.
     func testWithPushOffTheTokenIsOfferedAtItsOwnPace() {
         backend.hasPushOff = true
