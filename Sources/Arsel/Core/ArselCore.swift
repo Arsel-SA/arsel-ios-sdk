@@ -239,7 +239,7 @@ final class ArselCore {
         return newAnonymousId
     }
 
-    /// The server has moved on before the last person's opt-out could go. The device stays opted out.
+    /// The new anonymous ID was confirmed before an opt-out could go. The device stays opted out.
     private func renewLeftOptOut() {
         let left = requestQueue.snapshot().filter { $0.kind == .unsubscribe }
         guard !left.isEmpty else { return }

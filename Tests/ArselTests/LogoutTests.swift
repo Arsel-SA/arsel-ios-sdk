@@ -180,7 +180,7 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
     }
 
-    /// Without a secret the first one can only go once the second person is registered.
+    /// Without a secret the first one cannot go in time.
     func testAnOptOutThatIsTooLateIsDroppedForTheNextPersonsOwn() {
         device.secrets.secret = nil
         device.backend.isDown = true
@@ -196,7 +196,7 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
     }
 
-    /// The server has the registration, and the phone never heard back.
+    /// The answer to the registration was lost.
     func testAnOptOutBeforeTheFirstAnswerSurvivesALogout() {
         device = TestDevice()
         device.launch()
