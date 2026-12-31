@@ -1199,6 +1199,7 @@ final class InboxTests: XCTestCase {
         runMain()
         XCTAssertEqual(recorder.seen.count, 2, "nothing the app can see has changed")
 
+        backend.isDown = true // or the next list can arrive before the check
         core.reset()
         runMain()
         XCTAssertEqual(recorder.seen.last, .empty)
