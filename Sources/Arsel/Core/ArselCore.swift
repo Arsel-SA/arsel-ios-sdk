@@ -64,7 +64,10 @@ final class ArselCore {
             store.mutate { $0.upgrade(hasSecret: hasSecret) }
         }
         self.requestQueue = RequestQueue(directory: directory, log: log)
-        if resumedChange { requestQueue.keepOptOut() }
+        if resumedChange {
+            requestQueue.dropRegistration()
+            requestQueue.keepOptOut()
+        }
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.
         let http = transport ?? URLSessionTransport(timeout: config.networkTimeout, log: log)
@@ -243,8 +246,8 @@ final class ArselCore {
     private func renewLeftOptOut() {
         let left = requestQueue.snapshot().filter { $0.kind == .unsubscribe }
         guard !left.isEmpty else { return }
-        requestQueue.remove(ids: Set(left.map(\.id)))
         push.optOut()
+        requestQueue.remove(ids: Set(left.map(\.id)))
     }
 
     private func dropLastPerson() {
