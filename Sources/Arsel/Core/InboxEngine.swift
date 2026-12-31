@@ -72,7 +72,7 @@ final class InboxEngine: @unchecked Sendable {
     /// Runs something on the serial queue after so many milliseconds.
     private let wakeUp: (Int64, @escaping () -> Void) -> Void
     private let onMain: (@escaping () -> Void) -> Void
-    /// The server does not know this device.
+    /// This device was refused.
     var onDeviceNotFound: (() -> Void)?
 
     private let lock = NSRecursiveLock()
@@ -81,7 +81,7 @@ final class InboxEngine: @unchecked Sendable {
     private var listeners: [ArselInboxListener] = []
     private var isSendPlanned = false
     private var plannedAtMs: Int64?
-    /// The last person's unsent actions, for one try before the device moves on. Never on disk.
+    /// The last person's unsent actions, for one try at the logout. Never on disk.
     private var leftBehind: (owner: String, actions: [Action])?
 
     init(
@@ -179,12 +179,12 @@ final class InboxEngine: @unchecked Sendable {
         }
     }
 
-    /// Somebody else uses the phone from now on. Follow with `leftBehindSender()` while the
-    /// device is still registered for the last one.
+    /// Somebody else uses the phone from now on. Follow with `leftBehindSender()` before
+    /// the change is saved.
     func changeOwner(to owner: String) {
         locked {
             let unsent = saved.actions.filter { !$0.isSent }
-            // Of two changes in a row, only the first left a person who was registered.
+            // Of two changes in a row, only the first can have left something to send.
             if !unsent.isEmpty { leftBehind = (saved.owner, unsent) }
             var next = Saved(owner: owner)
             next.clockSkewMs = saved.clockSkewMs
@@ -311,7 +311,7 @@ final class InboxEngine: @unchecked Sendable {
         return Self.batches(locked { saved.actions.filter { !$0.isSent } }).compactMap { request($0, access) }
     }
 
-    /// Nil until the server has this device as the person the list here belongs to.
+    /// Nil until the registration for the owner of this list is confirmed.
     private func currentAccess() -> Access? {
         access().flatMap { access in locked { saved.owner == access.anonymousId } ? access : nil }
     }
@@ -495,7 +495,7 @@ final class InboxEngine: @unchecked Sendable {
             return max(asked, refusals > 0 ? doubled(min(asked, hourMs), refusals) : 0)
         }
         let asked = min(response.retryAfterMs ?? 0, dayMs)
-        // A route the server does not have yet, or a call it will not take.
+        // A missing route, or a call the server will not take.
         if response.result == .reauth || response.result == .permanent { return max(asked, hourMs) }
         // No answer, or not a usable one. Spread, or every phone comes back at once.
         return max(asked, doubled(Int64(5_000 * random(1...1.5)), failures))

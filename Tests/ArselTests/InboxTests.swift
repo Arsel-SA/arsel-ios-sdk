@@ -475,7 +475,6 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.lists.count, calls, "the same person again is no reason to ask")
     }
 
-    /// The server applies an identity a moment after it has accepted it.
     func testTheListIsLoadedAgainOnceTheIdentityWasAccepted() {
         for restarts in [false, true] {
             directory = tempDirectory()
@@ -962,7 +961,7 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(campaigns(core), ["c3"])
     }
 
-    /// The server keeps the device but not its secret, and the second call of the repair gets no answer.
+    /// The second call of the repair gets no answer.
     func testARepairThatFailedHalfwayIsTriedAgain() {
         for repairs in [{ $0.onForeground() }, { _ = self.refresh($0) }] as [(ArselCore) -> Void] {
             directory = tempDirectory()
@@ -1009,7 +1008,6 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(backend.sent("/push/subscriptions/unsubscribe").count, 1)
     }
 
-    /// Asked for earlier, the server would start the list over at the registration.
     func testAnUpgradedPhoneRegistersBeforeItAsks() throws {
         for opensInboxOnly in [false, true] {
             directory = tempDirectory()

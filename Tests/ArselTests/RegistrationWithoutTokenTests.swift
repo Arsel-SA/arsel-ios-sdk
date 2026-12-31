@@ -97,8 +97,8 @@ final class RegistrationWithoutTokenTests: XCTestCase {
         XCTAssertLessThanOrEqual(attempts, 20)
     }
 
-    /// The app can reach phones before the server takes a registration without a token.
-    func testAnOlderServerIsAskedAtTheDevicesOwnPaceAndGetsTheTokenAtOnce() {
+    /// A registration without a token is rejected.
+    func testAServerThatNeedsATokenIsAskedAtTheDevicesOwnPaceAndGetsTheTokenAtOnce() {
         backend.needsToken = true
         for isPushOff in [false, true] {
             directory = tempDirectory()

@@ -21,8 +21,7 @@ final class SharedWithTheSdkTests: XCTestCase {
         XCTAssertEqual(ExtensionWire.imageKey, Wire.DataKey.image)
     }
 
-    /// Reports of a delivered push name the installation the server knows, also when the device registered
-    /// before it had a push token.
+    /// Also when the device registered before it had a push token.
     func testTheExtensionReadsTheInstallationTheSdkRegistered() async throws {
         let transport = RegistersEverything()
         let directory = FileManager.default.temporaryDirectory
