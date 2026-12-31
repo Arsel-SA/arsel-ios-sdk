@@ -620,6 +620,56 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(core.inbox.snapshot.unreadCount, 2)
     }
 
+    /// Runs `change` while the next request waits for its answer.
+    private func whileBusy(_ core: ArselCore, _ change: () -> Void) {
+        let isSending = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        backend.onRequest = { [backend] _ in
+            backend.onRequest = nil
+            isSending.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        core.track("slow")
+        XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+        change()
+        release.signal()
+        run(core)
+    }
+
+    func testWhatWasUnsentGoesOutAlsoAfterTwoLogoutsInARow() {
+        let core = openedCore()
+        let owner = core.anonymousId
+        core.inbox.markRead(id("c1", core))
+        whileBusy(core) {
+            core.reset()
+            core.reset()
+        }
+        XCTAssertEqual(inbox.counted, ["c1 read"])
+        XCTAssertEqual(inbox.actionHeaders.map { $0["X-Arsel-Anonymous-ID"] }, [owner])
+    }
+
+    func testARefreshAfterAChangeOfPersonDoesNotShareTheLastPersonsAnswer() {
+        let core = openedCore()
+        final class Answers: @unchecked Sendable { var next: Bool? }
+        let answers = Answers()
+        whileBusy(core) {
+            core.refreshInbox { _ in }
+            core.reset()
+            core.refreshInbox { answers.next = $0 }
+        }
+        XCTAssertEqual(answers.next, true)
+        XCTAssertEqual(campaigns(core), ["c1", "c2"])
+    }
+
+    func testRefreshesMadeWhileOneIsWaitingAreOneCall() {
+        let core = openedCore()
+        let calls = inbox.lists.count
+        final class Answers: @unchecked Sendable { var all: [Bool] = [] }
+        let answers = Answers()
+        whileBusy(core) { for _ in 0..<3 { core.refreshInbox { answers.all.append($0) } } }
+        XCTAssertEqual(answers.all, [true, true, true])
+        XCTAssertEqual(inbox.lists.count, calls + 1)
+    }
+
     func testAChangeOfPersonIsSavedBeforeTheUnsentActionsGoOut() throws {
         let changes: [(next: String?, make: (ArselCore) -> Void)] = [
             (nil, { $0.reset() }), ("B", { $0.identify(externalId: "B") }),
@@ -682,6 +732,17 @@ final class InboxTests: XCTestCase {
             XCTAssertTrue(refresh(core))
             XCTAssertEqual(campaigns(core), ["c9"])
         }
+    }
+
+    func testAnActionAnsweredForAnotherPersonStaysUnsent() {
+        let core = openedCore()
+        inbox.actionPerson = "B"
+        core.inbox.markRead(id("c1", core))
+        pass(2_000, core)
+        XCTAssertEqual(inbox.batches.count, 1)
+        inbox.actionPerson = nil
+        pass(3_600_000, core)
+        XCTAssertEqual(inbox.batches.count, 2)
     }
 
     func testAnAppKilledHalfwayThroughALogoutShowsNothingOfTheLastPerson() throws {
@@ -864,6 +925,21 @@ final class InboxTests: XCTestCase {
             pass(isInServerWait ? 15_000 : 7_500, core)
             XCTAssertEqual(inbox.lists.count, calls + 1, "in a server's wait: \(isInServerWait)")
         }
+    }
+
+    func testComingBackDuringAWaitPlansOneTimer() {
+        let core = openedCore()
+        nowMs += 3_600_000
+        inbox.answers = [(503, 600_000)]
+        core.onForeground()
+        run(core)
+        let planned = timers.count
+        for _ in 0..<5 {
+            nowMs += 1_000
+            core.onForeground()
+            run(core)
+        }
+        XCTAssertEqual(timers.count, planned)
     }
 
     func testAMissingRouteWaitsAnHourAndCostsNeitherTheSecretNorTheActions() {
@@ -1075,6 +1151,22 @@ final class InboxTests: XCTestCase {
         run(core)
         runMain()
         XCTAssertEqual(recorder.seen.count, 3)
+    }
+
+    func testAListenerHearsOnForegroundThatACardExpired() {
+        inbox.campaigns = ["c1"]
+        inbox.serverTimeMs = nowMs
+        inbox.extra["c1"] = ["expiresAt": InAppParser.isoTimestamp(nowMs + 60_000)]
+        let core = openedCore()
+        let recorder = Recorder()
+        core.inbox.addListener { recorder.seen.append($0) }
+        runMain()
+        nowMs += 61_000
+        core.onForeground()
+        run(core)
+        runMain()
+        XCTAssertEqual(recorder.seen.map(\.cards.count), [1, 0])
+        XCTAssertEqual(inbox.lists.count, 1, "the list itself is not due yet")
     }
 
     func testAListenerDoesNotHearOfARefreshThatChangesNothing() {

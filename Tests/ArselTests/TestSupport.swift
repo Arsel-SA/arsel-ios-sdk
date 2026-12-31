@@ -160,6 +160,8 @@ final class FakeInbox {
     var extra: [String: [String: Any]] = [:]
     var raw: [Any] = []
     var person: Any?
+    /// The person an answer to actions names.
+    var actionPerson: String?
     var ttlSeconds = 300
     var serverTimeMs: Int64?
     /// Answered instead, one after the other.
@@ -235,7 +237,8 @@ final class FakeInbox {
             states[cardId, default: []].formUnion(implied)
             counted.append("\(cardId.prefix(while: { $0 != "-" })) \(type)")
         }
-        return MockTransport.ok(body: #"{"results":[]}"#)
+        let named = actionPerson.map { #","person":"\#($0)""# } ?? ""
+        return MockTransport.ok(body: #"{"results":[]\#(named)}"#)
     }
 
     private func scripted() -> TransportResponse? {

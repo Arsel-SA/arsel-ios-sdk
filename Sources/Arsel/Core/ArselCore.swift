@@ -26,7 +26,7 @@ final class ArselCore {
     let inbox: ArselInbox
     private let onMain: (@escaping () -> Void) -> Void
     private let refreshLock = NSLock()
-    private var refreshCalls: [(Bool) -> Void] = []
+    private var refreshCalls: [String: [(Bool) -> Void]] = [:]
 
     /// Keeps logouts and logins in the same order on disk and on the serial queue.
     private let personLock = NSLock()
@@ -389,17 +389,17 @@ final class ArselCore {
         serial.async { self.inboxEngine.networkReturned() }
     }
 
-    /// Calls made while one is waiting share its answer.
-    private func refreshInbox(_ done: @escaping (Bool) -> Void) {
+    /// Calls of one person made while one is waiting share its answer.
+    func refreshInbox(_ done: @escaping (Bool) -> Void) {
+        let person = store.namedAnonymousId
         refreshLock.lock()
-        refreshCalls.append(done)
-        let isFirst = refreshCalls.count == 1
+        refreshCalls[person, default: []].append(done)
+        let isFirst = refreshCalls[person]?.count == 1
         refreshLock.unlock()
         guard isFirst else { return }
         serial.async {
             self.refreshLock.lock()
-            let calls = self.refreshCalls
-            self.refreshCalls = []
+            let calls = self.refreshCalls.removeValue(forKey: person) ?? []
             self.refreshLock.unlock()
             if !self.drainer.isReady {
                 self.push.registerIfNeeded()
