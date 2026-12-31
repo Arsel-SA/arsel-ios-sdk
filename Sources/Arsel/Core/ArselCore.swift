@@ -58,7 +58,7 @@ final class ArselCore {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         self.config = config
         self.store = StateStore(directory: directory, log: log)
-        let resumedChange = store.resumeChange()
+        store.resumeChange()
         // Before anything can mint: `mirrorExtensionContext()` below creates the installation id
         // whenever an App Group is configured.
         self.alreadyInstalled =
@@ -185,7 +185,10 @@ final class ArselCore {
         mirrorExtensionContext()
         let optOutsLeft = Set(store.current.optOutsBy), current = store.current.anonymousId
         let lastOptOut = optOutsLeft.first { $0 != current }
-        let isNextPerson = resumedChange || lastOptOut != nil
+        // The logout or login was saved, and the registration for it not queued yet.
+        let isNextPerson = store.current.isBetweenPeople && !requestQueue.snapshot().contains {
+            $0.kind == .register && $0.body.contains(current ?? "")
+        }
         if isNextPerson {
             serial.async {
                 // The last person's, ahead of the next one's registration.

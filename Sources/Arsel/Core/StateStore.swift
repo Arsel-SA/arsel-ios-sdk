@@ -200,10 +200,10 @@ final class StateStore {
         }
     }
 
-    /// Finishes a logout or login the app did not live to save. True for another person.
-    func resumeChange() -> Bool {
+    /// Finishes a logout or login the app did not live to save.
+    func resumeChange() {
         guard let data = try? Data(contentsOf: nextPersonURL),
-              let next = try? JSONDecoder().decode(NextPerson.self, from: data) else { return false }
+              let next = try? JSONDecoder().decode(NextPerson.self, from: data) else { return }
         nextPerson = next
         let isOther = state.anonymousId != next.anonymousId
         mutate {
@@ -212,7 +212,6 @@ final class StateStore {
             $0.logIn(next.externalId)
             $0.identifyPending = true
         }
-        return isOther
     }
 
     /// Any thread. On disk when it returns; the state follows on the serial queue. Nil is a logout.

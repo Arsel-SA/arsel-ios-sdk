@@ -126,12 +126,14 @@ final class PushController {
     /// register for this installation will not undo it. Distinct from `reset()`,
     /// which never touches push.
     func optOut() {
-        store.mutate { $0.optedOut = true }
         guard mayBeKnownToServer else {
-            // The opt-out follows once that brings a secret.
+            // First: that registration goes without the token. The opt-out follows once it brings a secret.
+            store.mutate { $0.optedOut = true }
             registerIfNeeded()
             return
         }
+        // Last: the opt-out counts as made once its request is saved.
+        defer { store.mutate { $0.optedOut = true } }
         let body = PushBodies.unsubscribe(installationId: store.installationIdOrCreate())
         guard let json = serialize(body) else { return }
         enqueue(QueuedRequest(

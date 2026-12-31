@@ -382,12 +382,11 @@ final class Drainer {
 
         switch response.result {
         case .success:
-            queue.remove(ids: Set(group.map(\.id)))
             if kind == .register {
                 refusedRegistration = nil
-                return confirmRegistration(
-                    group[0].commitFingerprint, url: url, sent: payload, withToken: payload, body: response.body)
+                return confirmRegistration(group[0], url: url, sent: payload, withToken: payload, body: response.body)
             }
+            queue.remove(ids: Set(group.map(\.id)))
             if kind == .event, items.contains(where: carriesIdentity) { onIdentityAccepted?() }
             return .sent
         case .permanent:
@@ -430,7 +429,7 @@ final class Drainer {
         let response = transport.post(url: url, body: body, headers: [:], authenticated: false)
         recordOutcome(path: url.path, response: response)
         if response.result == .success {
-            // No fingerprint: the one with the token is still wanted.
+            // None is done: the one with the token is still wanted.
             return confirmRegistration(nil, url: url, sent: payload, withToken: registration, body: response.body)
         }
         if response.result == .retryable, response.code != 404 {
@@ -443,13 +442,16 @@ final class Drainer {
         return .refused
     }
 
+    /// `done`: the queued request this answers.
     private func confirmRegistration(
-        _ fingerprint: String?, url: URL, sent: [String: Any], withToken: [String: Any], body: Data?
+        _ done: QueuedRequest?, url: URL, sent: [String: Any], withToken: [String: Any], body: Data?
     ) -> SendResult {
         let wasReady = isReady
         if sent["deviceToken"] != nil { store.mutate { $0.unconfirmedRenewal = nil } }
         let renewedFrom = store.current.installationId
-        applyConfirmedRegistration(fingerprint, sent: sent, responseBody: body)
+        applyConfirmedRegistration(done?.commitFingerprint, sent: sent, responseBody: body)
+        // Not before that is saved: sent twice, it changes nothing.
+        if let done { queue.remove(ids: [done.id]) }
         if needsNewSecret { renewInstallation(url: url, registration: sent, withToken: withToken) }
         onRegistered?(Self.deviceSecret(in: body) != nil || store.current.installationId != renewedFrom)
         if !wasReady, isReady { onReady?() }
