@@ -419,7 +419,8 @@ final class ArselCore {
         let isFirst = refreshCalls[person]?.count == 1
         refreshLock.unlock()
         guard isFirst else { return }
-        serial.async {
+        // Somebody waits for this one, and so for what is queued before it.
+        serial.async(qos: .userInitiated, flags: .enforceQoS) {
             self.refreshLock.lock()
             let calls = self.refreshCalls.removeValue(forKey: person) ?? []
             self.refreshLock.unlock()
@@ -583,9 +584,7 @@ final class ArselCore {
                 attempt: consecutiveFailures,
                 retryAfterMs: retryAfterMs)
             retryNotBeforeMs = clock() + waitMs
-            serial.asyncAfter(deadline: .now() + .milliseconds(Int(waitMs))) {
-                self.drainOnce(force: false)
-            }
+            wakeUp(serial, waitMs) { [weak self] in self?.drainOnce(force: false) }
         }
     }
 
