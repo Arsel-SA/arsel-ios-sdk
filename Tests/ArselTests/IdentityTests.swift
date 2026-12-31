@@ -54,6 +54,19 @@ final class IdentityTests: XCTestCase {
         XCTAssertNil(after["phone_number"])
     }
 
+    func testBlankIdentifiersCountAsNotGiven() async {
+        core.identify(externalId: "u-1", email: "keep@example.com")
+        let anonymousId = core.anonymousId
+        core.identify(externalId: "", email: " ", phoneNumber: "")
+        core.identify(externalId: "  ", phoneNumber: "+966501234567")
+        core.track("still.same")
+        await core.flushNow()
+
+        XCTAssertEqual(core.anonymousId, anonymousId)
+        XCTAssertEqual(sentEvents().last?["external_id"] as? String, "u-1")
+        XCTAssertEqual(sentEvents().last?["email"] as? String, "keep@example.com")
+    }
+
     func testSameExternalIdKeepsEmailAndPhone() async {
         core.identify(externalId: "u-1", email: "keep@example.com")
         core.identify(externalId: "u-1")

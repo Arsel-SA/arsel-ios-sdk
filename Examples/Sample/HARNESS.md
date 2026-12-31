@@ -123,7 +123,7 @@ never be compiled into an app.** Do not "fix" that by adding a secret-key call h
 
 | Symptom | Actually |
 | --- | --- |
-| `reset()` leaves the device receiving the old contact's campaigns | `reset()` rotates the identity for *future* events; it does not unbind the push subscription. Use `optOut()` when the user asks to stop entirely. |
+| `reset()` while offline leaves the device receiving the old contact's campaigns | It registers with the new anonymous ID once there is a connection. Use `optOut()` when the user asks to stop entirely. |
 | After `optOut()`, registration succeeds but nothing arrives | Correct. Opt-out is durable and is never resurrected by registration. |
 | Engagements accepted (`202`) but no analytics rows | An engagement with no base `sent` record — or no valid signature — is parked, not counted. |
 | No `delivered` engagements at all | The NSE needs `mutable-content: 1` in the payload **and** a provisioned App Group + shared Keychain group. iOS may still skip the extension; `delivered` is a floor, not a total. |

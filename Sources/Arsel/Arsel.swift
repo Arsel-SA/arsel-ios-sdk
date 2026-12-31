@@ -67,8 +67,8 @@ public enum Arsel {
     ///
     /// `email` and `phoneNumber` are shape-checked (basic email shape; E.164 such
     /// as `+966501234567`) — an invalid value is rejected with a logged error, not
-    /// stored. Changing `externalId` to a different value drops any stored email
-    /// and phone: they belonged to the previous identity.
+    /// stored. A different `externalId` is a different person and does what
+    /// `reset()` does first. Blank values count as not given.
     public static func identify(
         externalId: String? = nil,
         email: String? = nil,
@@ -133,7 +133,8 @@ public enum Arsel {
         requireCore("setInAppMessagingEnabled")?.setInAppMessagingEnabled(enabled)
     }
 
-    /// The identity events carry before login. Rotated by `reset()`.
+    /// The identity events carry before login. Changes with `reset()`, with another person's
+    /// `identify()`, and once after an update from 1.4.1 or earlier while somebody is signed in.
     /// Nil before `initialize()`.
     public static var anonymousId: String? {
         core?.anonymousId
@@ -190,6 +191,7 @@ private var inAppPresenter: InAppPresenter?
 private func attachInAppPresenter(_ core: ArselCore) {
     let presenter = InAppPresenter(core: core)
     inAppPresenter = presenter
+    core.inApp.closeShown = { [weak presenter] in presenter?.closeForNextPerson() }
     core.setInAppPresenter { message in presenter.present(message) }
 }
 #else

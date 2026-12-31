@@ -186,7 +186,7 @@ final class DrainerTests: XCTestCase {
 
         _ = drainer.drain(context: .testContext())
 
-        XCTAssertTrue(registrationRequested)
+        XCTAssertFalse(registrationRequested, "one is queued already")
         let paths = transport.requests.map(\.url.path)
         XCTAssertTrue(paths.contains("/api/v1/orgs/pub_test/push/subscriptions"), "register was sent")
         // Once the register minted a secret, the engagement goes out in a later pass of
@@ -195,22 +195,47 @@ final class DrainerTests: XCTestCase {
         XCTAssertEqual(queue.count, 0)
     }
 
-    func testReauthClearsSecretAndFingerprintAndKeepsRequestQueued() {
+    func testRefusedDeviceRegistersAgainAndKeepsItsSecretUntilThen() {
         secrets.secret = "dead-secret"
         store.mutate { $0.lastRegisteredFingerprint = "fp-old" }
         queue.enqueue(makeQueuedEngagement(id: "b1"))
-        transport.responses = [MockTransport.status(401, authenticated: true)]
+        transport.responses = [TransportResponse(
+            result: .reauth, code: 404, body: Data(#"{"message":"Not Found"}"#.utf8), retryAfterMs: nil)]
         var registrationRequested = false
         let drainer = makeDrainer()
         drainer.onNeedsRegistration = { registrationRequested = true }
 
-        guard case .retryLater = drainer.drain(context: .testContext()) else {
-            return XCTFail("expected retryLater")
+        guard case .drained = drainer.drain(context: .testContext()) else {
+            return XCTFail("a refused device must not slow the queue")
         }
-        XCTAssertNil(secrets.secret)
-        XCTAssertNil(store.current.lastRegisteredFingerprint)
+        XCTAssertEqual(secrets.secret, "dead-secret", "the server never repeats a secret")
+        XCTAssertTrue(store.current.secretRefused)
         XCTAssertTrue(registrationRequested)
         XCTAssertEqual(queue.count, 1, "the engagement retries after re-registration")
+    }
+
+    func testFailedBatchIsResentAsItWasAfterMoreEventsAndARestart() throws {
+        for count in [1, 3] {
+            let directory = tempDirectory()
+            queue = RequestQueue(directory: directory, log: quietLog)
+            store = StateStore(directory: directory, log: quietLog)
+            transport = MockTransport()
+            transport.responses = [MockTransport.status(503), MockTransport.ok()]
+            for i in 0..<count { queue.enqueue(makeQueuedEvent(id: "e\(i)", name: "e\(i)", createdAtMs: clock)) }
+            _ = makeDrainer().drain(context: .testContext())
+            queue.enqueue(makeQueuedEvent(id: "later", name: "later", createdAtMs: clock))
+
+            queue = RequestQueue(directory: directory, log: quietLog)
+            store = StateStore(directory: directory, log: quietLog)
+            _ = makeDrainer().drain(context: .testContext())
+
+            XCTAssertEqual(transport.requests.count, 3)
+            let keys = transport.requests.map { $0.headers["Idempotency-Key"] }
+            XCTAssertEqual(keys[0], keys[1])
+            XCTAssertEqual(keys[2], "later")
+            XCTAssertEqual(transport.requests[0].body as NSDictionary, transport.requests[1].body as NSDictionary)
+            XCTAssertEqual(transport.requests[2].body["event"] as? String, "later")
+        }
     }
 
     func testDrainRecordsDiagnostics() {

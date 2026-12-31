@@ -17,6 +17,7 @@ final class InAppPresenter {
     private var window: UIWindow?
     private var shownAtMs: Int64 = 0
     private var current: InAppMessage?
+    private var delayed: DispatchWorkItem?
 
     init(core: ArselCore) {
         self.core = core
@@ -29,8 +30,18 @@ final class InAppPresenter {
     /// package ships to 15.
     func present(_ message: InAppMessage) {
         let delay = max(0, message.delaySeconds)
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay)) { [weak self] in
-            self?.show(message)
+        DispatchQueue.main.async { [weak self] in
+            let work = DispatchWorkItem { [weak self] in self?.show(message) }
+            self?.delayed = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay), execute: work)
+        }
+    }
+
+    /// The message was for somebody else.
+    func closeForNextPerson() {
+        DispatchQueue.main.async { [weak self] in
+            self?.delayed?.cancel()
+            self?.close(reportDismiss: false)
         }
     }
 

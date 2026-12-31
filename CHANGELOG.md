@@ -7,6 +7,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ## [Unreleased]
 
+### Behaviour changes
+
+No public function changed, so existing code builds as it is.
+
+- **`identify()` with a different `externalId` does a `reset()` first.** The anonymous ID changes and the
+  stored email and phone number are dropped. No `arsel.session_end` is sent for the open session.
+  *To upgrade:* pass the email and phone number again if they still apply.
+- **A signed-in device gets a new anonymous ID once, on the first start after the update.** The SDK sends
+  the stored identity again by itself, so expect one more `arsel.identify` event per device.
+  *To upgrade:* read `Arsel.anonymousId` when you need it instead of storing it.
+- **`arsel.identify` can also follow a registration,** for example after an app update or a new push token.
+- **The installation ID can change** when a device lost its secret and registers again.
+  *To upgrade:* if your server stores it, send `Arsel.diagnostics()?.installationId` again on each start.
+- **After the update, a `reset()` or a change of person, in-app messages wait until the server confirms the
+  new anonymous ID.** If it refuses the registration, they stay off after a `reset()` or change of person.
+  An "app open" message can be missed on the first start after the update.
+- **`reset()` and a change of person close the open in-app message.** No dismissal is reported.
+  Clicks and answers of the last person that could not be sent by then can be dropped.
+- **A blank identifier counts as not given.** Call `reset()` to log somebody out.
+
+### Fixed
+
+- Signing in as somebody else without a `reset()` left the device registered for the previous person. Devices already in that state are corrected once after the update.
+- An opt-out right after a `reset()` was never sent. It goes out after the update.
+- A `reset()` after `optOut()` did not reach the server. The opt-out stays in force.
+- A device whose secret was lost or refused could not report again until a reinstall. It now recovers by
+  itself, also from a refused in-app fetch. It takes a new installation ID at most once an hour.
+- An opt-out that could not be sent for seven days was dropped. It now stays queued.
+- A failed event batch is resent unchanged with the same idempotency key, also after a restart. The
+  server recognises the repeat for 24 hours.
+- Events no longer wait behind a registration the server refuses with a 404.
+
 ## [1.4.1] — 2026-12-13
 
 ### Fixed

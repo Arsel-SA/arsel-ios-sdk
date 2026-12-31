@@ -7,8 +7,8 @@ import Foundation
 /// Every SDK version must read the files every earlier one wrote: a new field gets a default in
 /// `init(from:)`, and a release that changes this struct adds its file to `StateStoreUpgradeTests`.
 struct PersistedState: Codable {
-    /// Files from 1.0.0–1.4.0 have no version and read as 1.
-    static let currentSchemaVersion = 2
+    /// Files from 1.0.0–1.4.0 have no version and read as 1. 1.4.1 wrote 2.
+    static let currentSchemaVersion = 3
 
     var schemaVersion: Int = PersistedState.currentSchemaVersion
     var anonymousId: String?
@@ -24,6 +24,29 @@ struct PersistedState: Codable {
     /// Fingerprint of the last registration a drain confirmed, so an unchanged
     /// device is never re-reported.
     var lastRegisteredFingerprint: String?
+    /// The server has confirmed a registration, whatever happened to the fingerprint since.
+    var registeredOnce: Bool = false
+    /// True from a new anonymous ID until the server confirms a registration with it.
+    var rebindPending: Bool = false
+    /// The stored identity has to be sent again with the new anonymous ID.
+    var identifyPending: Bool = false
+    /// An earlier version may not have sent the opt-out.
+    var optOutPending: Bool = false
+    /// The new anonymous ID is for the same person: until it is confirmed, the registration from
+    /// before the update still serves.
+    var repairing: Bool = false
+    /// When to load the in-app messages again. 0: not at all. -1: once the identity is accepted.
+    var inAppRefetchAtMs: Int64 = 0
+    /// The server refused the secret we hold. It stays until a new one is in hand: it is never
+    /// given twice.
+    var secretRefused: Bool = false
+    /// When the device last tried to come back as a new installation.
+    var renewedAtMs: Int64 = 0
+    /// Set while the answer to a new installation is outstanding: the registration to repeat before
+    /// the next one.
+    var unconfirmedRenewal: String?
+    /// ID of the last event in the batch being sent, so a retry sends the same batch.
+    var eventBatchEnd: String?
     var enablementStatus: String?
     var installReported: Bool = false
     var sessionStartedAtMs: Int64 = 0
@@ -35,6 +58,49 @@ struct PersistedState: Codable {
 }
 
 extension PersistedState {
+    var isKnownToServer: Bool { registeredOnce || lastRegisteredFingerprint != nil }
+
+    /// From a logout or a change of person until the server has confirmed it.
+    var isBetweenPeople: Bool { rebindPending && !repairing }
+
+    var hasIdentity: Bool { externalId != nil || email != nil || phoneNumber != nil }
+
+    mutating func rotateAnonymousId() {
+        anonymousId = UUID().uuidString.lowercased()
+        // The registration carried the old anonymousId; invalidate so the
+        // next one re-sends the new binding.
+        registeredOnce = isKnownToServer
+        lastRegisteredFingerprint = nil
+        rebindPending = true
+    }
+
+    /// Everything about the person who used this device so far.
+    mutating func forgetPerson() {
+        externalId = nil
+        email = nil
+        phoneNumber = nil
+        sessionStartedAtMs = 0
+        backgroundedAtMs = 0
+        repairing = false
+        inAppRefetchAtMs = 0
+        rotateAnonymousId()
+    }
+
+    /// Once, on state an earlier version wrote.
+    mutating func upgrade(hasSecret: Bool) {
+        optOutPending = optedOut
+        // Earlier versions forgot the registration on a logout. A secret proves there was one.
+        if installationId != nil, hasSecret { registeredOnce = true }
+        if externalId != nil {
+            rotateAnonymousId()
+            identifyPending = true
+            repairing = true
+        } else if optedOut, registeredOnce, lastRegisteredFingerprint == nil {
+            // A logout after an opt-out was never sent.
+            rebindPending = true
+        }
+    }
+
     /// Field by field, so a missing key or a wrong type costs that field its default rather than
     /// the whole file. The synthesized decoder ignores property defaults and throws `keyNotFound`:
     /// 1.2.0–1.4.0 read a 1.1.0 file that way, failed, and minted a new installation and identity
@@ -47,7 +113,8 @@ extension PersistedState {
         self.init()
         schemaVersion = read(.schemaVersion) ?? 1
         anonymousId = read(.anonymousId)
-        externalId = read(.externalId)
+        // Earlier versions could store a blank one.
+        externalId = read(.externalId).flatMap { (id: String) in id.nonBlank }
         email = read(.email)
         phoneNumber = read(.phoneNumber)
         installationId = read(.installationId)
@@ -55,6 +122,16 @@ extension PersistedState {
         pushVendor = read(.pushVendor)
         optedOut = read(.optedOut) ?? false
         lastRegisteredFingerprint = read(.lastRegisteredFingerprint)
+        registeredOnce = read(.registeredOnce) ?? false
+        rebindPending = read(.rebindPending) ?? false
+        identifyPending = read(.identifyPending) ?? false
+        optOutPending = read(.optOutPending) ?? false
+        repairing = read(.repairing) ?? false
+        inAppRefetchAtMs = read(.inAppRefetchAtMs) ?? 0
+        secretRefused = read(.secretRefused) ?? false
+        renewedAtMs = read(.renewedAtMs) ?? 0
+        unconfirmedRenewal = read(.unconfirmedRenewal)
+        eventBatchEnd = read(.eventBatchEnd)
         enablementStatus = read(.enablementStatus)
         installReported = read(.installReported) ?? false
         sessionStartedAtMs = read(.sessionStartedAtMs) ?? 0
@@ -65,10 +142,16 @@ extension PersistedState {
     }
 }
 
+extension String {
+    var nonBlank: String? { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self }
+}
+
 final class StateStore {
     private let fileURL: URL
     private var state: PersistedState
     private let log: ArselLog
+    /// The version of the file this launch found. Nil without one, as on a fresh install.
+    let loadedSchemaVersion: Int?
 
     init(directory: URL, log: ArselLog) {
         self.fileURL = directory.appendingPathComponent("state.json")
@@ -77,9 +160,11 @@ final class StateStore {
            var decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
             // A migration keyed on the file's version belongs here, before the stamp: the next
             // save writes the current format.
+            self.loadedSchemaVersion = decoded.schemaVersion
             decoded.schemaVersion = PersistedState.currentSchemaVersion
             self.state = decoded
         } else {
+            self.loadedSchemaVersion = nil
             self.state = PersistedState()
         }
     }
@@ -121,7 +206,8 @@ final class StateStore {
 protocol SecretStore {
     func read() -> String?
     func write(_ secret: String)
-    func removeSecret()
+    /// Whether a write would last, found out without touching the secret.
+    func canStore() -> Bool
 }
 
 #if canImport(Security)
@@ -132,7 +218,6 @@ import Security
 /// the backend binds the secret to this installation.
 final class KeychainSecretStore: SecretStore {
     private let service = "sa.arsel.push"
-    private let account = "deviceSecret"
     private let accessGroup: String?
 
     /// - Parameter accessGroup: a shared keychain access group so a Notification
@@ -142,7 +227,7 @@ final class KeychainSecretStore: SecretStore {
         self.accessGroup = accessGroup
     }
 
-    private func baseQuery() -> [String: Any] {
+    private func baseQuery(account: String = "deviceSecret") -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -163,15 +248,22 @@ final class KeychainSecretStore: SecretStore {
     }
 
     func write(_ secret: String) {
-        removeSecret()
+        SecItemDelete(baseQuery() as CFDictionary)
         var query = baseQuery()
         query[kSecValueData as String] = Data(secret.utf8)
         query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    func removeSecret() {
-        SecItemDelete(baseQuery() as CFDictionary)
+    func canStore() -> Bool {
+        let probe = baseQuery(account: "probe")
+        SecItemDelete(probe as CFDictionary)
+        var query = probe
+        query[kSecValueData as String] = Data("probe".utf8)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let stored = SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        SecItemDelete(probe as CFDictionary)
+        return stored
     }
 }
 #endif
@@ -194,7 +286,7 @@ final class FileSecretStore: SecretStore {
         try? Data(secret.utf8).write(to: fileURL, options: .atomic)
     }
 
-    func removeSecret() {
-        try? FileManager.default.removeItem(at: fileURL)
+    func canStore() -> Bool {
+        FileManager.default.isWritableFile(atPath: fileURL.deletingLastPathComponent().path)
     }
 }

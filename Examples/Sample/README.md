@@ -116,8 +116,8 @@ tag, swap that for the `url:`/`from:` form shown in `project.yml`.
   booted simulator must run the **staging** bundle id in `Payloads/arsel-test.apns`.
 - **Register returns 404** → push is not enabled for that org, or the key is not the `pub_…` key.
   Retryable — fix the key and the queue drains.
-- **Engagements stay queued** → `hasDeviceSecret: false`. The secret is issued **once**, at first
-  registration. Delete the app (a new install = new installation) and register again.
+- **Engagements stay queued** → `hasDeviceSecret: false`. The secret is missing or was refused.
+  The SDK registers again by itself; bring the app to the foreground.
 - **`xcodegen: command not found`** → `brew install xcodegen`.
 
 ## License

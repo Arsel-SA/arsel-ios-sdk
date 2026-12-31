@@ -72,6 +72,15 @@ final class InAppController {
     /// directly would make an ordinary `track()` wait out an HTTP round-trip.
     var scheduleRefresh: (() -> Void)?
 
+    /// Takes the message on screen or about to be shown away. No dismissal is reported.
+    var closeShown: (() -> Void)?
+
+    /// Whether to fetch although the cached catalogue is still fresh.
+    var isRefetchDue: () -> Bool = { false }
+
+    /// Every answer to a catalogue fetch.
+    var onAnswer: ((TransportResponse) -> Void)?
+
     /// Resolved lazily so the controller can be built before registration completes.
     private let context: () -> (clientKey: String, baseUrl: String, installationId: String)?
 
@@ -94,6 +103,18 @@ final class InAppController {
         self.catalogue = InAppParser.catalogue(
             from: store.current.catalogueBody?.data(using: .utf8),
             nowMs: clock())
+    }
+
+    /// The cached messages may be another person's.
+    func clearCatalogue() {
+        catalogue = nil
+        store.mutate { $0.catalogueBody = nil }
+    }
+
+    func dropLastPerson() {
+        clearCatalogue()
+        releaseActive()
+        closeShown?()
     }
 
     func setSuppressed(_ value: Bool) {
@@ -129,7 +150,7 @@ final class InAppController {
 
     func refresh(force: Bool = false) {
         let now = clock()
-        if !force, let cached = catalogue,
+        if !force, !isRefetchDue(), let cached = catalogue,
            now - cached.fetchedAtMs < Int64(cached.ttlSeconds) * 1000 {
             return
         }
@@ -156,6 +177,8 @@ final class InAppController {
 
         let response = transport.get(url: url, headers: headers, authenticated: true)
 
+        onAnswer?(response)
+
         // Checked before the result: a 304 classifies as success but carries no body, and parsing
         // one would blank the very cache the conditional request exists to preserve.
         if response.code == HTTP_NOT_MODIFIED {
@@ -170,8 +193,6 @@ final class InAppController {
         }
         guard response.result == .success,
               let parsed = InAppParser.catalogue(from: response.body, nowMs: clock()) else {
-            // `reauth` deliberately does not clear the device secret: a bare 404 here also means an
-            // unknown client key or an unprovisioned org, and the secret is minted exactly once.
             return
         }
 

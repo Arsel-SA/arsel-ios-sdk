@@ -37,9 +37,11 @@ final class PushController {
 
     /// Enqueue a registration when the device's registration-relevant facts changed
     /// (or `force`). The fingerprint is committed only when a drain confirms a 2xx.
-    func registerIfNeeded(force: Bool = false) {
+    /// `repairing`: the device needs a new secret.
+    func registerIfNeeded(force: Bool = false, repairing: Bool = false) {
         let state = store.current
-        guard !state.optedOut else {
+        // An opted-out device registers only for a new anonymous ID or a new secret, and stays opted out.
+        guard !state.optedOut || (state.isKnownToServer && (repairing || state.rebindPending)) else {
             log.i("push is opted out on this device — not registering")
             return
         }
@@ -115,7 +117,7 @@ final class PushController {
     /// which never touches push.
     func optOut() {
         store.mutate { $0.optedOut = true }
-        guard store.current.lastRegisteredFingerprint != nil else {
+        guard store.current.isKnownToServer else {
             log.i("push opt-out recorded locally — this device never completed a registration, nothing to revoke")
             return
         }

@@ -181,7 +181,8 @@ struct ContentView: View {
     /// Tracks under the anonymous id, identifies, then tracks again. On the backend both
     /// events must end up on ONE contact — the anonymous one merged into the identified
     /// one. The anonymous id shown before and after is the same, which is what makes the
-    /// merge observable from here: the SDK rotates it on `reset()`, never on identify.
+    /// merge observable from here: the SDK rotates it on `reset()` and
+    /// when another external ID signs in, not on a first login.
     private func runMergeProof() {
         let id = externalId.trimmingCharacters(in: .whitespaces)
         guard !id.isEmpty else {

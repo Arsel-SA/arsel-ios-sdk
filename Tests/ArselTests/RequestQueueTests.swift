@@ -24,14 +24,14 @@ final class RequestQueueTests: XCTestCase {
         XCTAssertEqual(RequestQueue(directory: dir, log: quietLog).snapshot().map(\.id), ["b"])
     }
 
-    func testDedupeKeyEvictsOlderRequest() {
+    func testANewerRegistrationTakesThePlaceOfTheOlderOne() {
         let queue = RequestQueue(directory: tempDirectory(), log: quietLog)
         queue.enqueue(QueuedRequest(
             id: "r1", kind: .register, body: "{}", dedupeKey: "register", createdAtMs: 1))
         queue.enqueue(makeQueuedEvent(id: "e1"))
         queue.enqueue(QueuedRequest(
             id: "r2", kind: .register, body: "{}", dedupeKey: "register", createdAtMs: 2))
-        XCTAssertEqual(queue.snapshot().map(\.id), ["e1", "r2"])
+        XCTAssertEqual(queue.snapshot().map(\.id), ["r2", "e1"])
     }
 
     func testEventsNeverEvictEachOther() {
@@ -47,6 +47,13 @@ final class RequestQueueTests: XCTestCase {
         }
         XCTAssertEqual(queue.count, 25)
         XCTAssertEqual(queue.snapshot().first?.id, "e1")
+    }
+
+    func testAFullQueueKeepsTheOptOut() {
+        let queue = RequestQueue(directory: tempDirectory(), log: quietLog, maxDepth: 3)
+        queue.enqueue(QueuedRequest(id: "o", kind: .unsubscribe, body: "{}", dedupeKey: "unsubscribe", createdAtMs: 0))
+        for id in ["1", "2", "3", "4"] { queue.enqueue(makeQueuedEvent(id: id)) }
+        XCTAssertEqual(queue.snapshot().map(\.id), ["o", "3", "4"])
     }
 
     func testCorruptFileStartsEmptyRatherThanCrashing() throws {
