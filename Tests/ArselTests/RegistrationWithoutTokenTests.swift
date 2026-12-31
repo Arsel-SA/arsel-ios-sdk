@@ -80,6 +80,54 @@ final class RegistrationWithoutTokenTests: XCTestCase {
         XCTAssertEqual(core.diagnostics().pendingRequests, 0)
     }
 
+    /// Takes the server down for the registration with this number, and for nothing else.
+    private func loseRegistration(_ number: Int) {
+        attempts = 0
+        backend.onRequest = { [backend] path in
+            backend.isDown = false
+            guard path.hasSuffix("/push/subscriptions") else { return }
+            self.attempts += 1
+            backend.isDown = self.attempts == number
+        }
+    }
+
+    func testWithPushOffARegistrationWithoutAnAnswerIsRepeatedSoon() {
+        backend.hasPushOff = true
+        // The one without the token.
+        loseRegistration(2)
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        XCTAssertNil(secrets.secret)
+        nowMs += 60_000
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(tokens, [nil])
+        XCTAssertNotNil(secrets.secret)
+    }
+
+    func testANewInstallationWithoutAnAnswerIsSettledWithPushOff() {
+        let core = makeCore()
+        core.setPushToken("aa", vendor: .apns)
+        run(core)
+        secrets.secret = nil
+        nowMs += 400_000
+        loseRegistration(2)
+        core.onForeground()
+        run(core)
+        XCTAssertNil(secrets.secret)
+
+        backend.hasPushOff = true
+        backend.onRequest = nil
+        backend.isDown = false
+        nowMs += 2 * 3_600_000
+        core.onForeground()
+        run(core)
+        XCTAssertNotNil(secrets.secret)
+        XCTAssertNil(tokens.last ?? "none")
+        XCTAssertNil(StateStore(directory: directory, log: quietLog).current.unconfirmedRenewal)
+    }
+
     /// An hour with push off, the app used every ten seconds, and requests that do get through.
     func testWithPushOffTheTokenIsOfferedAtItsOwnPace() {
         backend.hasPushOff = true

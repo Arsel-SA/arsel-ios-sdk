@@ -359,7 +359,11 @@ final class Drainer {
 
         var refusal: TransportResponse?
         if kind == .register, let unconfirmed = store.current.unconfirmedRenewal {
-            let first = transport.post(url: url, body: Data(unconfirmed.utf8), headers: [:], authenticated: false)
+            var first = transport.post(url: url, body: Data(unconfirmed.utf8), headers: [:], authenticated: false)
+            if first.code == 404, let body = Self.withoutToken(unconfirmed) {
+                // Push was switched off since.
+                first = transport.post(url: url, body: body, headers: [:], authenticated: false)
+            }
             // Counts as the answer to this one, which waits for it. One rejected for good must not block it.
             if first.result != .success && first.result != .permanent { refusal = first }
         }
@@ -419,7 +423,11 @@ final class Drainer {
             // No fingerprint: the one with the token is still wanted.
             return confirmRegistration(nil, url: url, sent: payload, body: response.body)
         }
-        if response.result == .retryable, response.code != 404 { return .stop(retryAfterMs: response.retryAfterMs) }
+        if response.result == .retryable, response.code != 404 {
+            // Tried again as soon as any other request.
+            refusedRegistration = nil
+            return .stop(retryAfterMs: response.retryAfterMs)
+        }
         refusedAnonymousId = payload["anonymousId"] as? String
         onRegistrationRefused?()
         return .refused
@@ -468,6 +476,13 @@ final class Drainer {
             }
         }
         if rebound { onRebound?() }
+    }
+
+    /// Nil when it has none.
+    private static func withoutToken(_ registration: String) -> Data? {
+        guard let old = (try? JSONSerialization.jsonObject(with: Data(registration.utf8))) as? [String: Any],
+              old["deviceToken"] != nil else { return nil }
+        return try? JSONSerialization.data(withJSONObject: PushBodies.withoutPush(old))
     }
 
     private static func deviceSecret(in body: Data?) -> String? {

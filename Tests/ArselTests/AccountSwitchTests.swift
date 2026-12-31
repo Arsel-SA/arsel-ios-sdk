@@ -258,7 +258,7 @@ final class AccountSwitchTests: XCTestCase {
         let attempts = device.backend.attempts("/push/subscriptions")
         device.core.identify(externalId: "B")
         device.run()
-        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), attempts + 1)
+        XCTAssertEqual(device.backend.attempts("/push/subscriptions"), attempts + 2, "with and without its token")
         device.backend.refusesRegistration = false
         device.nowMs += 5 * 60 * 1000
         device.open()
