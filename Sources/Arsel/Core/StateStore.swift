@@ -87,7 +87,7 @@ extension PersistedState {
     }
 
     mutating func logIn(_ externalId: String?) {
-        if !hasIdentity { inAppRefetchAtMs = -1 }
+        if !hasIdentity || externalId != nil && externalId != self.externalId { inAppRefetchAtMs = -1 }
         self.externalId = externalId ?? self.externalId
     }
 
