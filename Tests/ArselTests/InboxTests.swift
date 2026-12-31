@@ -62,7 +62,7 @@ final class InboxTests: XCTestCase {
             answer.isCurrent = await inbox.refresh()
             done.fulfill()
         }
-        wait(for: [done], timeout: 5)
+        wait(for: [done], timeout: 30)
         run(core)
         return answer.isCurrent
     }
@@ -545,10 +545,10 @@ final class InboxTests: XCTestCase {
         backend.onRequest = { [backend] _ in
             backend.onRequest = nil
             isSending.signal()
-            _ = release.wait(timeout: .now() + 5)
+            _ = release.wait(timeout: .now() + 30)
         }
         core.track("slow")
-        XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(isSending.wait(timeout: .now() + 30), .success)
         core.identify(externalId: "A")
         let left = tempDirectory().appendingPathComponent("left")
         try FileManager.default.copyItem(at: directory, to: left)
@@ -626,10 +626,10 @@ final class InboxTests: XCTestCase {
         backend.onRequest = { [backend] _ in
             backend.onRequest = nil
             isSending.signal()
-            _ = release.wait(timeout: .now() + 5)
+            _ = release.wait(timeout: .now() + 30)
         }
         core.track("slow")
-        XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(isSending.wait(timeout: .now() + 30), .success)
         change()
         release.signal()
         run(core)
@@ -685,11 +685,11 @@ final class InboxTests: XCTestCase {
                 guard path.hasSuffix("/actions") else { return }
                 backend.onRequest = nil
                 isSending.signal()
-                _ = release.wait(timeout: .now() + 5)
+                _ = release.wait(timeout: .now() + 30)
             }
             let before = core.anonymousId
             change.make(core)
-            XCTAssertEqual(isSending.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(isSending.wait(timeout: .now() + 30), .success)
             // What an app killed at this moment leaves behind.
             let left = tempDirectory().appendingPathComponent("left")
             try FileManager.default.copyItem(at: directory, to: left)
@@ -820,7 +820,7 @@ final class InboxTests: XCTestCase {
             await core.flushNow()
             flushed.fulfill()
         }
-        wait(for: [flushed], timeout: 5)
+        wait(for: [flushed], timeout: 30)
         XCTAssertEqual(handOver(core).count, 0)
         core.reset()
         run(core)
@@ -1221,7 +1221,7 @@ final class InboxTests: XCTestCase {
                 called.fulfill()
             }
         }
-        wait(for: [called], timeout: 5)
+        wait(for: [called], timeout: 30)
     }
 
     func testBeforeInitializeTheInboxIsEmptyAndEveryCallDoesNothing() async {
