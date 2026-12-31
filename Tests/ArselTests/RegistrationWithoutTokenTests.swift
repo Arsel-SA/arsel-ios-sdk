@@ -125,7 +125,65 @@ final class RegistrationWithoutTokenTests: XCTestCase {
         run(core)
         XCTAssertNotNil(secrets.secret)
         XCTAssertNil(tokens.last ?? "none")
+
+        // The token goes to its person first, also after a logout.
+        let ofA = core.anonymousId
+        core.reset()
+        run(core)
+        backend.hasPushOff = false
+        backend.forgetRequests()
+        nowMs += 2 * 3_600_000
+        core.onForeground()
+        run(core)
+        XCTAssertEqual(tokens, ["aa", "aa"])
+        XCTAssertEqual(backend.registrations.map { $0["anonymousId"] as? String }, [ofA, core.anonymousId])
         XCTAssertNil(StateStore(directory: directory, log: quietLog).current.unconfirmedRenewal)
+    }
+
+    /// The first registration with the token is for whoever used the phone when it became a new installation.
+    func testALogoutWhilePushIsOffLeavesTheTokenWithItsPersonFirst() {
+        for (losesTwice, restarts) in [(false, false), (true, false), (false, true)] {
+            directory = tempDirectory()
+            secrets.secret = nil
+            backend.hasPushOff = false
+            var core = makeCore()
+            core.setPushToken("aa", vendor: .apns)
+            core.identify(externalId: "A")
+            run(core)
+            let ofA = core.anonymousId, first = core.diagnostics().installationId
+
+            backend.hasPushOff = true
+            secrets.secret = nil
+            nowMs += 2 * 3_600_000
+            core.onForeground()
+            run(core)
+            XCTAssertNotNil(secrets.secret)
+            core.reset()
+            run(core)
+            XCTAssertEqual(backend.registrations.last?["anonymousId"] as? String, core.anonymousId, "with push off too")
+            if losesTwice {
+                secrets.secret = nil
+                nowMs += 2 * 3_600_000
+                core.onForeground()
+                run(core)
+                XCTAssertNotNil(secrets.secret)
+            }
+            if restarts { core = makeCore() }
+
+            backend.hasPushOff = false
+            backend.forgetRequests()
+            nowMs += 2 * 3_600_000
+            for _ in 0..<2 {
+                core.onForeground()
+                run(core)
+            }
+            let current = core.diagnostics().installationId
+            XCTAssertNotEqual(current, first)
+            XCTAssertEqual(tokens, ["aa", "aa"])
+            XCTAssertEqual(backend.registrations.map { $0["installationId"] as? String }, [current, current])
+            XCTAssertEqual(backend.registrations.map { $0["anonymousId"] as? String }, [ofA, core.anonymousId])
+            XCTAssertEqual(core.diagnostics().pendingRequests, 0)
+        }
     }
 
     /// An hour with push off, the app used every ten seconds, and requests that do get through.

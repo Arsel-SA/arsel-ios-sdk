@@ -49,8 +49,8 @@ struct PersistedState: Codable {
     var secretRefused: Bool = false
     /// When the device last tried to come back as a new installation.
     var renewedAtMs: Int64 = 0
-    /// Set while the answer to a new installation is outstanding: the registration to repeat before
-    /// the next one.
+    /// The registration to repeat before the next one with a push token. Set while the answer to a new
+    /// installation is outstanding, and after one that had to go without the token.
     var unconfirmedRenewal: String?
     /// ID of the last event in the batch being sent, so a retry sends the same batch.
     var eventBatchEnd: String?

@@ -219,7 +219,8 @@ final class Drainer {
 
     /// The registration went through and brought no secret. The same one under a new installation ID
     /// brings one. Sent after `registration`, never instead of it.
-    private func renewInstallation(url: URL, registration: [String: Any]) {
+    /// `withToken`: the same registration as it was before it lost its push token.
+    private func renewInstallation(url: URL, registration: [String: Any], withToken: [String: Any]) {
         guard !renewedRecently else { return }
         store.mutate { $0.renewedAtMs = clock() }
         guard secrets.canStore() else {
@@ -229,12 +230,12 @@ final class Drainer {
         let id = UUID().uuidString.lowercased()
         guard let body = try? JSONSerialization.data(
             withJSONObject: registration.merging(["installationId": id]) { $1 }) else { return }
-        store.mutate {
-            $0.unconfirmedRenewal = (try? JSONSerialization.data(withJSONObject: registration))
-                .map { String(decoding: $0, as: UTF8.self) }
-        }
+        let hasToken = registration["deviceToken"] != nil
+        let toRepeat = withToken["deviceToken"] == nil ? nil : (try? JSONSerialization.data(withJSONObject: withToken))
+            .map { String(decoding: $0, as: UTF8.self) }
+        if hasToken { store.mutate { $0.unconfirmedRenewal = toRepeat } }
         let response = transport.post(url: url, body: body, headers: [:], authenticated: false)
-        if response.result != .retryable || response.code == 404 {
+        if hasToken, response.result != .retryable || response.code == 404 {
             store.mutate { $0.unconfirmedRenewal = nil }
         }
         guard response.result == .success, let secret = Self.deviceSecret(in: response.body) else { return }
@@ -242,6 +243,8 @@ final class Drainer {
         store.mutate {
             $0.installationId = id
             $0.secretRefused = false
+            // One that is left from before comes first.
+            if !hasToken { $0.unconfirmedRenewal = $0.unconfirmedRenewal ?? toRepeat }
         }
         onNewInstallation?()
         log.w("device secret was lost — registered as a new installation")
@@ -358,12 +361,11 @@ final class Drainer {
         }
 
         var refusal: TransportResponse?
-        if kind == .register, let unconfirmed = store.current.unconfirmedRenewal {
-            var first = transport.post(url: url, body: Data(unconfirmed.utf8), headers: [:], authenticated: false)
-            if first.code == 404, let body = Self.withoutToken(unconfirmed) {
-                // Push was switched off since.
-                first = transport.post(url: url, body: body, headers: [:], authenticated: false)
-            }
+        if kind == .register, payload["deviceToken"] != nil,
+           let toRepeat = store.current.unconfirmedRenewal.flatMap({ Self.object(Data($0.utf8)) }),
+           let body = try? JSONSerialization.data(
+               withJSONObject: toRepeat.merging(["installationId": installationId]) { $1 }) {
+            let first = transport.post(url: url, body: body, headers: [:], authenticated: false)
             // Counts as the answer to this one, which waits for it. One rejected for good must not block it.
             if first.result != .success && first.result != .permanent { refusal = first }
         }
@@ -376,7 +378,8 @@ final class Drainer {
             queue.remove(ids: Set(group.map(\.id)))
             if kind == .register {
                 refusedRegistration = nil
-                return confirmRegistration(group[0].commitFingerprint, url: url, sent: payload, body: response.body)
+                return confirmRegistration(
+                    group[0].commitFingerprint, url: url, sent: payload, withToken: payload, body: response.body)
             }
             if kind == .event, items.contains(where: carriesIdentity) { onIdentityAccepted?() }
             return .sent
@@ -402,7 +405,7 @@ final class Drainer {
         case .retryable:
             if kind == .register, response.code == 404 {
                 holdBack(group[0])
-                if refusal == nil, !isReady, payload["deviceToken"] != nil, payload["anonymousId"] as? String != refusedAnonymousId {
+                if !isReady, payload["deviceToken"] != nil, payload["anonymousId"] as? String != refusedAnonymousId {
                     // Push can be off for the organization, and the inbox needs none.
                     return registerWithoutToken(url: url, registration: payload)
                 }
@@ -421,7 +424,7 @@ final class Drainer {
         recordOutcome(path: url.path, response: response)
         if response.result == .success {
             // No fingerprint: the one with the token is still wanted.
-            return confirmRegistration(nil, url: url, sent: payload, body: response.body)
+            return confirmRegistration(nil, url: url, sent: payload, withToken: registration, body: response.body)
         }
         if response.result == .retryable, response.code != 404 {
             // Tried again as soon as any other request.
@@ -434,13 +437,13 @@ final class Drainer {
     }
 
     private func confirmRegistration(
-        _ fingerprint: String?, url: URL, sent: [String: Any], body: Data?
+        _ fingerprint: String?, url: URL, sent: [String: Any], withToken: [String: Any], body: Data?
     ) -> SendResult {
         let wasReady = isReady
-        store.mutate { $0.unconfirmedRenewal = nil }
+        if sent["deviceToken"] != nil { store.mutate { $0.unconfirmedRenewal = nil } }
         let renewedFrom = store.current.installationId
         applyConfirmedRegistration(fingerprint, sent: sent, responseBody: body)
-        if needsNewSecret { renewInstallation(url: url, registration: sent) }
+        if needsNewSecret { renewInstallation(url: url, registration: sent, withToken: withToken) }
         onRegistered?(Self.deviceSecret(in: body) != nil || store.current.installationId != renewedFrom)
         if !wasReady, isReady { onReady?() }
         return needsNewSecret ? .sent : .sentRegistration
@@ -478,11 +481,8 @@ final class Drainer {
         if rebound { onRebound?() }
     }
 
-    /// Nil when it has none.
-    private static func withoutToken(_ registration: String) -> Data? {
-        guard let old = (try? JSONSerialization.jsonObject(with: Data(registration.utf8))) as? [String: Any],
-              old["deviceToken"] != nil else { return nil }
-        return try? JSONSerialization.data(withJSONObject: PushBodies.withoutPush(old))
+    private static func object(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     private static func deviceSecret(in body: Data?) -> String? {
