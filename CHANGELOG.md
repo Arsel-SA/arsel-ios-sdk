@@ -29,10 +29,10 @@ No public function changed, so existing code builds as it is.
   registration was queued, which keeps its token on the phone. In-app messages can then reach people without
   push. A device that is registered already registers once more after the update.
   *To upgrade:* check your App Store privacy answers.
-- **If your server links devices with `POST /v1/push/devices`** and the app never calls `identify()`, that
-  registration can undo the link.
-  *To upgrade:* call `identify()` in the app, or link the device again after its first start with the update
-  and after its first push token.
+- **If your server links devices with `POST /v1/push/devices`** and the app never calls `identify()`, any
+  later registration can undo the link.
+  *To upgrade:* call `identify()` in the app, or send the installation ID to your server on each start and
+  link it again.
 - **A blank identifier counts as not given.** Call `reset()` to log somebody out.
 
 ### Added
