@@ -37,6 +37,8 @@ struct PersistedState: Codable {
     var identifyPending: Bool = false
     /// An earlier version may not have sent the opt-out.
     var optOutPending: Bool = false
+    /// The anonymous IDs of those who called `optOut()`, until each opt-out is in the queue.
+    var optOutsBy: [String] = []
     /// The new anonymous ID is for the same person: until it is confirmed, the registration from
     /// before the update still serves.
     var repairing: Bool = false
@@ -143,6 +145,7 @@ extension PersistedState {
         tokenWithheld = read(.tokenWithheld) ?? false
         identifyPending = read(.identifyPending) ?? false
         optOutPending = read(.optOutPending) ?? false
+        optOutsBy = read(.optOutsBy) ?? []
         repairing = read(.repairing) ?? false
         inAppRefetchAtMs = read(.inAppRefetchAtMs) ?? 0
         secretRefused = read(.secretRefused) ?? false

@@ -73,10 +73,6 @@ final class ArselCore {
             store.mutate { $0.upgrade(hasSecret: hasSecret) }
         }
         self.requestQueue = RequestQueue(directory: directory, log: log)
-        if resumedChange {
-            requestQueue.dropRegistration()
-            requestQueue.keepOptOut()
-        }
         // One instance, shared: a second URLSession would mean a second connection pool for the
         // same host, and the tests inject a single mock.
         let http = transport ?? URLSessionTransport(timeout: config.networkTimeout, log: log)
@@ -187,12 +183,25 @@ final class ArselCore {
             self.drainer.deviceAnswered(response)
         }
         mirrorExtensionContext()
+        let optOutsLeft = Set(store.current.optOutsBy), current = store.current.anonymousId
+        let lastOptOut = optOutsLeft.first { $0 != current }
+        let isNextPerson = resumedChange || lastOptOut != nil
+        if isNextPerson {
+            serial.async {
+                // The last person's, ahead of the next one's registration.
+                if lastOptOut != nil { self.push.optOut() }
+                self.requestQueue.dropRegistration()
+                self.requestQueue.keepOptOut()
+                self.store.mutate { $0.optOutsBy.removeAll { $0 != current } }
+            }
+        }
         if store.current.identifyPending {
             serial.async { self.sendStoredIdentity() }
-        } else if resumedChange {
+        } else if isNextPerson {
             // Ahead of whatever the next person does.
             serial.async { self.push.registerIfNeeded() }
         }
+        if let current, optOutsLeft.contains(current) { serial.async { self.finishOptOut(current) } }
         if store.current.optOutPending {
             serial.async {
                 self.push.registerIfNeeded()
@@ -332,8 +341,18 @@ final class ArselCore {
 
     private static let refetchDelayMs: Int64 = 5_000
 
+    /// On disk when it returns, with who made it.
     func optOut() {
-        serial.async { self.push.optOut() }
+        personLock.lock()
+        defer { personLock.unlock() }
+        let person = store.namedAnonymousId
+        store.mutate { $0.optOutsBy.append(person) }
+        serial.async { self.finishOptOut(person) }
+    }
+
+    private func finishOptOut(_ person: String) {
+        push.optOut()
+        store.mutate { $0.optOutsBy.removeAll { $0 == person } }
     }
 
     func setPushToken(_ token: String, vendor: ArselPushVendor) {

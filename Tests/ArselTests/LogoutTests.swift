@@ -194,6 +194,47 @@ final class LogoutTests: XCTestCase {
         XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
     }
 
+    func testAnOptOutOutlivesAKillAndStaysWithWhoMadeIt() throws {
+        let cases: [(change: (ArselCore) -> Void, calls: [String])] = [
+            ({ $0.optOut() }, ["unsubscribe"]),
+            ({ $0.optOut(); $0.reset() }, ["unsubscribe", "subscriptions"]),
+            ({ $0.reset(); $0.optOut() }, ["subscriptions", "unsubscribe"]),
+            ({ $0.optOut(); $0.identify(externalId: "B") }, ["unsubscribe", "subscriptions"]),
+            ({ $0.optOut(); $0.reset(); $0.optOut() }, ["unsubscribe", "subscriptions", "unsubscribe"]),
+        ]
+        for (index, (change, calls)) in cases.enumerated() {
+            startOver()
+            signInA()
+            try device.launchAfterAKill(change)
+            XCTAssertTrue(device.core.diagnostics().optedOut, "case \(index)")
+            device.open()
+            XCTAssertEqual(pushCalls, calls, "case \(index)")
+            // It is not made again.
+            device.launch()
+            device.open()
+            XCTAssertEqual(pushCalls, calls, "case \(index)")
+            XCTAssertEqual(device.core.diagnostics().pendingRequests, 0)
+        }
+    }
+
+    func testAnOptOutBeforeTheFirstAnswerOutlivesALogoutAndAKill() throws {
+        device = TestDevice()
+        device.launch()
+        device.backend.losesInstallationAnswers = true
+        device.core.setPushToken("aa", vendor: .apns)
+        device.run()
+        device.backend.losesInstallationAnswers = false
+        device.nowMs += 10 * 60 * 1000
+        try device.launchAfterAKill(whileWaitingFor: "/push/subscriptions") {
+            $0.optOut()
+            $0.reset()
+        }
+        device.nowMs += 10 * 60 * 1000
+        device.open()
+        XCTAssertTrue(device.core.diagnostics().optedOut)
+        XCTAssertEqual(device.backend.sent("/unsubscribe").count, 1)
+    }
+
     /// Without a secret the first one cannot go in time.
     func testAnOptOutThatIsTooLateIsDroppedForTheNextPersonsOwn() {
         device.secrets.secret = nil
