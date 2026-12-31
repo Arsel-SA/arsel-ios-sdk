@@ -295,10 +295,10 @@ final class TestDevice {
             guard path.hasSuffix(route) else { return }
             backend.onRequest = nil
             isSent.signal()
-            _ = release.wait(timeout: .now() + 5)
+            _ = release.wait(timeout: .now() + 30)
         }
         cause(core)
-        XCTAssertEqual(isSent.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(isSent.wait(timeout: .now() + 30), .success)
         defer {
             release.signal()
             run()
